@@ -1,0 +1,105 @@
+# Binary releases: a .tar.gz per platform with Agentcrowsnest and its own Python (tools/build_release.py).
+#
+# - Pull requests that touch the code or the build: build and test every platform (nothing is published).
+# - A version tag (git tag v1.0.0 && git push origin v1.0.0): build, test, then publish a GitHub Release with the
+#   archives and SHA256SUMS. The tag must match the VERSION file.
+# - Run by hand (Actions → Release → Run workflow): build and test, nothing is published.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - "app/**"
+      - "tools/**"
+      - "VERSION"
+      - "get.sh"
+      - "install.sh"
+      - "uninstall.sh"
+      - ".github/workflows/release.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag matches VERSION
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          version="$(cat VERSION)"
+          if [ "$tag" != "$version" ]; then
+            echo "::error::Tag v$tag doesn't match VERSION ($version)."
+            exit 1
+          fi
+      - uses: actions/cache@v4
+        with:
+          path: dist/.cache
+          key: python-build-standalone-${{ hashFiles('tools/build_release.py') }}
+      - name: Build
+        run: python3 tools/build_release.py --out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: releases
+          path: |
+            dist/*.tar.gz
+            dist/SHA256SUMS
+          if-no-files-found: error
+
+  test:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, platform: linux-x86_64 }
+          - { os: ubuntu-24.04-arm, platform: linux-arm64 }
+          - { os: macos-15, platform: macos-arm64 }
+          - { os: macos-15-intel, platform: macos-x86_64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: releases
+          path: dist
+      - name: Checksum
+        working-directory: dist
+        run: grep " agentcrowsnest-${{ matrix.platform }}.tar.gz$" SHA256SUMS | shasum -a 256 -c -
+      - name: Unpack
+        run: |
+          mkdir unpacked
+          tar -xzf dist/agentcrowsnest-${{ matrix.platform }}.tar.gz -C unpacked
+      - name: Smoke test
+        run: sh tools/smoke_test.sh unpacked/agentcrowsnest-*-${{ matrix.platform }}
+      - name: Install with get.sh (throwaway home, archives from dist/)
+        run: |
+          home="$RUNNER_TEMP/home"
+          mkdir -p "$home/.claude"
+          env HOME="$home" AGENTCROWSNEST_STATE="$home/state" AGENTCROWSNEST_DOWNLOAD="file://$PWD/dist" sh get.sh
+          env HOME="$home" AGENTCROWSNEST_STATE="$home/state" "$home/.local/bin/agentcrowsnest" version
+          grep -q "agentcrowsnest/current/app/rules.md" "$home/.claude/CLAUDE.md"
+          grep -q "local/bin/agentcrowsnest" "$home/.claude/settings.json"
+
+  publish:
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: releases
+          path: dist
+      - name: GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --title "Agentcrowsnest ${GITHUB_REF_NAME#v}" --generate-notes

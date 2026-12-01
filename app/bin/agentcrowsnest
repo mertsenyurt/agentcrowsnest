@@ -1,0 +1,14 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 Mert Şenyurt
+# SPDX-License-Identifier: Apache-2.0
+# The agentcrowsnest command. Runs app/agentcrowsnest.py with the Python of a binary release when there is one
+# (../../python next to this folder), else with python3. Works through links (e.g. ~/.local/bin/agentcrowsnest).
+self="$0"
+while [ -L "$self" ]; do
+  target="$(readlink "$self")"
+  case "$target" in /*) self="$target" ;; *) self="$(dirname "$self")/$target" ;; esac
+done
+app="$(cd "$(dirname "$self")/.." && pwd -P)"
+python="$app/../python/bin/python3"
+[ -x "$python" ] || python="python3"
+exec "$python" "$app/agentcrowsnest.py" "$@"

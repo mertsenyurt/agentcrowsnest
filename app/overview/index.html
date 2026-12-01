@@ -1,0 +1,1561 @@
+<!doctype html>
+<!-- SPDX-FileCopyrightText: 2026 Mert Şenyurt -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agentcrowsnest</title>
+<link rel="icon" href="/favicon.svg?v=2" type="image/svg+xml">
+<link rel="icon" href="/favicon.png?v=2" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png?v=2">
+<!--
+  Agentcrowsnest overview (repo: app/overview/index.html), served by server.py on http://localhost:47800.
+  Shows every project, in a fixed order (by name): its agent sessions (colours: red = needs you, green = working,
+  yellow = waiting), its current plan (click it to see the whole plan), Terminal (brings the agent's terminal forward), Start (in the agent's colour: opens a new terminal in a project without an agent and starts Claude Code or Codex), Folder (opens its ai-exchange/ in Finder) and Plans buttons.
+  The gear (right of the bell) opens Settings: the installed Agentcrowsnest version, Check for updates, Update.
+  A random tip shows when the page opens (TIPS), with Close / Don't show this tip again / Don't show tips (remembered in this browser).
+  Drop files onto a project to add them to its ai-exchange/inbox/ (POST /api/upload).
+  Project plans come from the helper's plans database (/api/plans/<id>) as data.
+-->
+<script>
+  // Appearance (Settings → Appearance): Automatic follows the system, or Light / Dark. Set here, before the page draws,
+  // as data-theme on <html>; the dark colours are :root[data-theme="dark"]. The overview, plan page and PIN page share
+  // the browser key, and a change in one tab reaches the others. ES5: old Safari has no system dark mode, so Automatic is light there.
+  (function () {
+    var KEY = 'agentcrowsnest-theme', root = document.documentElement;
+    var mq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+    function choice() { try { return localStorage.getItem(KEY) || 'auto'; } catch (e) { return 'auto'; } }
+    function apply() {
+      var c = choice();
+      root.setAttribute('data-theme', c === 'dark' || (c !== 'light' && mq && mq.matches) ? 'dark' : 'light');
+    }
+    apply();
+    if (mq && mq.addListener) mq.addListener(apply);
+    window.addEventListener('storage', function (e) { if (e.key === KEY || e.key === null) apply(); });
+    window.agentcrowsnestTheme = {
+      get: choice,
+      set: function (c) { try { if (c === 'auto') localStorage.removeItem(KEY); else localStorage.setItem(KEY, c); } catch (e) {} apply(); }
+    };
+  })();
+</script>
+<style>
+  :root {
+    color-scheme: light;
+    --bg: #f4f4f2; --card: #fcfcfb; --text: #121211; --text-2: #4f4e4a; --muted: #6b6a65;
+    --rule: #e3e2de; --track: #e9e8e4; --accent: #2a6fd6; --accent-soft: #e6eefb; --on-accent: #fff;
+    --done: #13893a; --warn: #b25f00; --warn-soft: #fdf0dd; --idle: #8a8984;
+    /* Agent states, like a traffic light: red = needs you, green = working, yellow = waiting for your prompt.
+       -ink for words, -dot for the dot, -bg for the card/row background, -line for its border. */
+    --red-ink: #b42318; --red-dot: #d92d20; --red-bg: #fdecea; --red-line: #f0aaa4;
+    --green-ink: #1a7f37; --green-dot: #2da44e; --green-bg: #e6f5eb; --green-line: #9fd8b1;
+    --yellow-ink: #7d5a00; --yellow-dot: #e0a800; --yellow-bg: #fdf5d9; --yellow-line: #ebd58c;
+    /* Agent colours, from their brands: Claude's terracotta, Codex black (white in dark mode).
+       Used for the agent badge, agent names and the Start buttons; never like a status colour. */
+    --claude: #b4532f; --claude-hover: #9c4526; --claude-ink: #fff;
+    --codex: #111111; --codex-hover: #3a3a38; --codex-ink: #fff;
+    --copilot: #7f3fe0; --copilot-hover: #6a2cc8; --copilot-ink: #fff;  /* GitHub Copilot's purple */
+    --brand: #1f3a6e;  /* Agentcrowsnest navy: the logo only */
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #111110; --card: #1a1a19; --text: #f0efec; --text-2: #c9c8bf; --muted: #a3a29a;
+    --rule: #2e2e2b; --track: #2e2e2b; --accent: #5b9cf0; --accent-soft: #1d2a3d; --on-accent: #0b1a2e;
+    --done: #4cc46f; --warn: #f0a443; --warn-soft: #3a2a14; --idle: #7c7b75;
+    --red-ink: #ff8a80; --red-dot: #f85149; --red-bg: #3a1c1b; --red-line: #7d3531;
+    --green-ink: #6fdc8c; --green-dot: #3fb950; --green-bg: #14301e; --green-line: #2e6b42;
+    --yellow-ink: #f2cc60; --yellow-dot: #d4a72c; --yellow-bg: #33290f; --yellow-line: #6b5720;
+    --claude: #d97757; --claude-hover: #e58e70; --claude-ink: #1a1a19;
+    --codex: #ececea; --codex-hover: #ffffff; --codex-ink: #111111;
+    --copilot: #b48cff; --copilot-hover: #c7a8ff; --copilot-ink: #1a1a19;
+    --brand: #a9c0f5;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 1200px; margin: 0 auto; padding: 24px 16px 48px; }
+  button { font: inherit; color: inherit; }
+  a { color: var(--accent); }
+  footer { margin-top: 40px; text-align: center; font-size: 0.8125rem; color: var(--muted); }
+  footer .foot-links { margin-bottom: 6px; }
+  footer a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+  footer a:hover { color: var(--text); }
+
+  header { display: flex; flex-wrap: wrap; align-items: flex-end; align-items: end; gap: 12px 24px; justify-content: space-between; }
+  header h1 { margin: 0; font-size: 1.5rem; letter-spacing: -0.01em; font-weight: 500; }
+  header h1 .mark { width: 1.1em; height: 1.1em; vertical-align: -0.2em; margin-right: 0.35em; color: var(--brand); }
+  header h1 b { font-weight: 750; }  /* the wordmark: Agent + bold crowsnest */
+  header h1 .where { color: var(--muted); font-weight: 500; }  /* remote dashboard: which computer */
+  #summary { margin: 4px 0 0; color: var(--muted); font-size: 0.875rem; }
+  #summary .needs { color: var(--red-ink); font-weight: 600; }
+  .tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .seg { display: inline-flex; border: 1px solid var(--rule); border-radius: 10px; padding: 2px; background: var(--card); }
+  .seg button { border: 0; background: none; padding: 4px 12px; border-radius: 8px; cursor: pointer; font-size: 0.875rem; color: var(--text-2); }
+  .seg button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .ghost { border: 1px solid var(--rule); background: var(--card); border-radius: 10px; padding: 5px 12px; cursor: pointer; font-size: 0.875rem; color: var(--text-2); }
+  /* Notifications bell, three levels: off (grey, crossed out), attention (red outline: needs you / asks you),
+     all (blue, filled: also when an agent finishes). A click moves to the next level and explains it for 2 s. */
+  .bell-wrap { position: relative; display: inline-flex; }
+  .bell { display: inline-grid; place-items: center; width: 34px; height: 32px; border: 1px solid var(--rule); background: var(--card); border-radius: 10px; cursor: pointer; color: var(--muted); padding: 0; }
+  .bell[hidden] { display: none; }
+  .bell:hover { border-color: var(--muted); }
+  .bell svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; display: none; }
+  .bell[data-level="off"] .off, .bell[data-level="attention"] .on, .bell[data-level="all"] .on { display: block; }
+  .bell[data-level="attention"] { background: var(--red-bg); border-color: var(--red-line); color: var(--red-dot); }
+  .bell[data-level="all"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+  .bell[data-level="all"] .on path:first-child { fill: currentColor; }
+  .bell.blocked { opacity: 0.5; }
+  .bell-tip { position: absolute; top: calc(100% + 8px); right: 0; z-index: 10; width: max-content; max-width: min(280px, calc(100vw - 32px)); background: var(--text); color: var(--card); font-size: 0.8125rem; line-height: 1.35; padding: 8px 12px; border-radius: 10px; box-shadow: 0 4px 16px rgb(0 0 0 / 0.18); opacity: 0; transform: translateY(-4px); transition: opacity 0.15s, transform 0.15s; pointer-events: none; }
+  .bell-tip.show { opacity: 1; transform: none; }
+  .bell-tip strong { display: block; }
+  @media (prefers-reduced-motion: reduce) { .bell-tip { transition: none; } }
+  /* Settings (gear button right of the bell): a blue dot on it when an update is waiting. */
+  .iconbtn { position: relative; display: inline-grid; place-items: center; width: 34px; height: 32px; border: 1px solid var(--rule); background: var(--card); border-radius: 10px; cursor: pointer; color: var(--muted); padding: 0; }
+  .iconbtn:hover { border-color: var(--muted); color: var(--text); }
+  .iconbtn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .iconbtn.has-update::after { content: ""; position: absolute; top: -3px; right: -3px; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); border: 2px solid var(--bg); }
+  .set-sec { margin-top: 16px; border-top: 1px solid var(--rule); padding-top: 14px; }
+  .set-sec h4 { margin: 0; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+  .set-row { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; margin-top: 8px; font-size: 0.875rem; }
+  .set-row .k { color: var(--text-2); }
+  .set-row .v { font-weight: 600; text-align: right; overflow-wrap: anywhere; }
+  .set-row code { font-size: 0.8125rem; font-weight: 400; }
+  .upd-state { margin-top: 12px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--rule); background: var(--bg); font-size: 0.875rem; }
+  .upd-state.available { border-color: var(--accent); background: var(--accent-soft); }
+  .upd-state.ok { border-color: var(--green-line); background: var(--green-bg); }
+  .upd-state.fail { border-color: var(--warn); background: var(--warn-soft); }
+  .upd-state p { margin: 2px 0 0; color: var(--text-2); }
+  .upd-state .when { margin-top: 4px; color: var(--muted); font-size: 0.8125rem; }
+  /* Settings → Remote dashboard */
+  .set-switch { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 0.875rem; }
+  .set-switch .lbl { flex: 1; min-width: 0; }
+  .switch { position: relative; flex: none; width: 40px; height: 24px; border-radius: 999px; border: 1px solid var(--rule); background: var(--track); cursor: pointer; padding: 0; }
+  .switch span { position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: var(--card); box-shadow: 0 1px 2px rgb(0 0 0 / 0.25); transition: transform 0.15s; }
+  .switch[aria-checked="true"] { background: var(--accent); border-color: var(--accent); }
+  .switch[aria-checked="true"] span { transform: translateX(16px); }
+  .switch[disabled] { opacity: 0.6; cursor: default; }
+  @media (prefers-reduced-motion: reduce) { .switch span { transition: none; } }
+  .info-btn { flex: none; width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--rule); background: var(--card); color: var(--muted); font: italic 600 0.8125rem/1 Georgia, serif; cursor: pointer; padding: 0; }
+  .info-btn[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
+  .rd-info { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--bg); border: 1px solid var(--rule); font-size: 0.8125rem; color: var(--text-2); }
+  .rd-info p { margin: 0 0 6px; } .rd-info p:last-child { margin: 0; }
+  .rd-grid { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 14px; align-items: flex-start; }
+  .rd-qr { flex: none; width: 132px; height: 132px; padding: 6px; background: #fff; border-radius: 10px; border: 1px solid var(--rule); }
+  .rd-qr img { display: block; width: 100%; height: 100%; }
+  .rd-main { flex: 1 1 200px; min-width: 0; font-size: 0.875rem; }
+  .rd-main .k { color: var(--muted); font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.06em; font-weight: 600; margin-top: 10px; }
+  .rd-main .k:first-child { margin-top: 0; }
+  .rd-url { font-weight: 600; overflow-wrap: anywhere; user-select: all; }
+  .rd-alt { color: var(--text-2); font-size: 0.8125rem; overflow-wrap: anywhere; user-select: all; }
+  .rd-pin { font: 600 1.625rem/1.2 ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: 0.3em; user-select: all; }
+  .rd-dev { color: var(--text-2); margin-top: 10px; }
+  .set-hint { color: var(--muted); font-size: 0.8125rem; }
+  .set-text { margin: 8px 0 0; font-size: 0.875rem; color: var(--text-2); }
+  .set-acts { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; align-items: center; }
+  button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  .banner { margin-top: 16px; border: 1px solid var(--warn); background: var(--warn-soft); border-radius: 12px; padding: 12px 16px; }
+  .banner code { font-size: 0.8125rem; }
+
+  /* Update banner: a newer Agentcrowsnest is on GitHub (blue), updated (green), or the update failed (orange). */
+  .upd { margin-top: 16px; border: 1px solid var(--accent); background: var(--accent-soft); border-radius: 12px; padding: 12px 16px; display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; font-size: 0.875rem; }
+  .upd.ok { border-color: var(--green-line); background: var(--green-bg); }
+  .upd.fail { border-color: var(--warn); background: var(--warn-soft); }
+  .upd .text { flex: 1 1 260px; min-width: 0; }
+  .upd .text p { margin: 2px 0 0; color: var(--text-2); }
+  .upd details, .upd-state details { margin-top: 4px; color: var(--text-2); }
+  .upd summary, .upd-state summary { cursor: pointer; color: var(--accent); width: max-content; }
+  .upd ul, .upd-state ul { margin: 6px 0 0; padding-left: 20px; }
+  .upd li, .upd-state li { margin: 2px 0; }
+  .upd pre, .upd-state pre { margin: 6px 0 0; white-space: pre-wrap; font-size: 0.75rem; max-height: 160px; overflow: auto; }
+  .upd .acts { display: flex; gap: 8px; align-items: center; }
+  .btn.update { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  /* Tip: one random tip when the page opens. Quiet on purpose: no status or update colour. */
+  /* The tip: the text across the box, the buttons in a row under it, × in the top right corner. */
+  .tip { position: relative; margin-top: 16px; border: 1px solid var(--rule); background: var(--card); border-radius: 12px; padding: 10px 40px 8px 14px; font-size: 0.875rem; }
+  .tip .tip-text { display: flex; gap: 10px; align-items: baseline; color: var(--text-2); min-width: 0; overflow-wrap: anywhere; }
+  .tip .tip-text > span { min-width: 0; }
+  .tip .tip-text svg { flex: none; width: 16px; height: 16px; align-self: flex-start; margin-top: 2px; fill: none; stroke: var(--muted); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .tip .tip-text strong.lead { color: var(--text); font-weight: 600; margin-right: 2px; }
+  .tip .tip-text b { color: var(--text); font-weight: 600; }
+  .tip .tip-acts { display: flex; flex-wrap: wrap; gap: 2px 16px; align-items: center; margin: 4px 0 0 26px; }  /* under the text, past the bulb */
+  .tip .tip-acts .linkbtn { padding: 3px 4px; margin: 0 -4px; }  /* the text lines up, also on a wrapped line */
+  .no-flex-gap .tip .tip-acts > * + * { margin-left: 12px; }
+  .tip .tip-acts .next { font-weight: 600; }
+  .tip .tip-close { position: absolute; top: 6px; right: 6px; }
+  .tip.done { padding-right: 14px; }
+  .no-flex-gap .tip .tip-text svg { margin-right: 10px; }  /* Safari before 14.1 */
+  .linkbtn { border: 0; background: none; padding: 4px 6px; border-radius: 6px; cursor: pointer; font-size: 0.8125rem; color: var(--accent); }
+  .linkbtn:hover { background: var(--accent-soft); }
+  .tip.done { color: var(--muted); }
+  .empty { margin-top: 24px; border: 1px dashed var(--rule); border-radius: 14px; padding: 24px; color: var(--muted); text-align: center; }
+
+  /* Status dots */
+  .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex: none; background: var(--idle); }
+  .dot.working { background: var(--green-dot); animation: pulse 1.6s ease-out infinite; }
+  .dot.needs-you { background: var(--red-dot); }
+  .dot.waiting { background: var(--yellow-dot); }
+  .dot.none { background: none; border: 2px solid var(--idle); }
+  @keyframes pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--green-dot) 55%, transparent); } 100% { box-shadow: 0 0 0 7px transparent; } }
+  @media (prefers-reduced-motion: reduce) { .dot.working { animation: none; } }
+
+  .btn { border: 1px solid var(--rule); background: var(--card); border-radius: 8px; padding: 4px 12px; cursor: pointer; font-size: 0.8125rem; font-weight: 600; text-decoration: none; color: var(--text); white-space: nowrap; display: inline-block; }
+  .btn:hover { border-color: var(--muted); }
+  .btn.primary { background: var(--red-dot); border-color: var(--red-dot); color: #fff; }
+  .ag-claude { --ag: var(--claude); --ag-hover: var(--claude-hover); --ag-ink: var(--claude-ink); }
+  .ag-codex { --ag: var(--codex); --ag-hover: var(--codex-hover); --ag-ink: var(--codex-ink); }
+  .ag-copilot { --ag: var(--copilot); --ag-hover: var(--copilot-hover); --ag-ink: var(--copilot-ink); }
+  .btn.start { background: var(--ag); border-color: var(--ag); color: var(--ag-ink); }
+  .btn.start:hover:not([disabled]) { background: var(--ag-hover); border-color: var(--ag-hover); }
+  .btn.start-alt { border-color: var(--ag); color: var(--ag); }
+  .btn.start-alt:hover { background: color-mix(in srgb, var(--ag) 12%, transparent); border-color: var(--ag); }
+  .ag-name { color: var(--ag); font-weight: 600; }
+  .ag-small { font-size: 0.75rem; margin-left: 4px; }
+  .starts { display: inline-flex; gap: 6px; flex: none; }
+  .btn[disabled] { opacity: 0.5; cursor: default; }
+  .msg { font-size: 0.75rem; color: var(--warn); }
+  .row .status .msg { display: block; white-space: normal; line-height: 1.3; font-weight: 400; }
+
+  /* Card view */
+  .cards { display: grid; grid-gap: 16px; gap: 16px; margin-top: 20px; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
+  .card { background: var(--card); border: 1px solid var(--rule); border-radius: 14px; padding: 16px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+  .card.needs-you { background: var(--red-bg); border-color: var(--red-line); }
+  .card.working { background: var(--green-bg); border-color: var(--green-line); }
+  .card.waiting { background: var(--yellow-bg); border-color: var(--yellow-line); }
+  .card.missing { opacity: 0.6; }
+  .card-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .card-head h2 { margin: 0; font-size: 1.0625rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+  .agent { font-size: 0.75rem; color: var(--muted); border: 1px solid var(--rule); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
+  .agent.ag-claude, .agent.ag-codex, .agent.ag-copilot { color: var(--ag); border-color: color-mix(in srgb, var(--ag) 45%, transparent); font-weight: 600; }
+  .forget { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 1rem; line-height: 1; padding: 2px 4px; border-radius: 6px; }
+  .forget:hover { color: var(--text); background: var(--bg); }
+  .sessions { display: grid; grid-gap: 6px; gap: 6px; }
+  .session { display: flex; align-items: center; gap: 10px; }
+  .session .what { flex: 1; min-width: 0; font-size: 0.875rem; }
+  .session .what strong { font-weight: 600; }
+  .session .what .since { color: var(--muted); }
+  .session.needs-you .what strong { color: var(--red-ink); }
+  .session.working .what strong { color: var(--green-ink); }
+  .session.waiting .what strong { color: var(--yellow-ink); }
+  .plan { border-top: 1px solid color-mix(in srgb, var(--text) 12%, transparent); padding-top: 12px; font-size: 0.875rem; }
+  .plan .label { display: block; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 600; }
+  .plan .title { display: block; font-weight: 600; margin-top: 2px; }
+  .plan .step { display: block; color: var(--text-2); margin-top: 6px; }
+  /* Click the plan to see the whole plan */
+  .plan-open { display: block; width: calc(100% + 16px); margin: -6px -8px; padding: 6px 8px; text-align: left; border: 0; background: none; border-radius: 10px; cursor: pointer; }
+  .plan-open:hover { background: color-mix(in srgb, var(--text) 6%, transparent); }
+  .plan-open:hover .title { text-decoration: underline; }
+  .bar { display: block; height: 6px; background: color-mix(in srgb, var(--text) 10%, transparent); border-radius: 999px; overflow: hidden; margin-top: 8px; }
+  .bar .fill { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
+  .plan .count { display: block; color: var(--muted); font-size: 0.75rem; margin-top: 4px; }
+  .plan.none { color: var(--muted); }
+
+  /* The whole plan (dialog) */
+  dialog { border: 1px solid var(--rule); border-radius: 16px; padding: 0; width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 64px); background: var(--card); color: var(--text); }
+  dialog::backdrop { background: rgb(0 0 0 / 0.35); }
+  dialog:not([open]) { display: none; }
+  /* Remote dashboard (the helper marks the page data-remote): view only, no Settings, notifications or tips. */
+  html[data-remote] .bell-wrap, html[data-remote] #tip, html[data-remote] #update { display: none; }
+  dialog.no-dialog { position: fixed; top: 32px; left: 16px; right: 16px; margin: 0 auto; max-width: 640px; z-index: 10;
+    max-height: calc(100vh - 64px); overflow: auto; box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.35); }  /* old browsers (Safari 10) */
+  .dlg { padding: 20px 20px 16px; }
+  .dlg-head { display: flex; gap: 12px; align-items: start; }
+  .dlg-head .project { font-size: 0.8125rem; color: var(--muted); }
+  .dlg-head h3 { margin: 2px 0 0; font-size: 1.25rem; }
+  .dlg-head .close { margin-left: auto; border: 0; background: none; font-size: 1.375rem; line-height: 1; color: var(--muted); cursor: pointer; padding: 2px 6px; border-radius: 8px; }
+  .dlg-head .close:hover { background: var(--bg); color: var(--text); }
+  .dlg .summary { color: var(--text-2); margin: 8px 0 0; }
+  .dlg .meta { color: var(--muted); font-size: 0.8125rem; margin-top: 6px; }
+  .dlg .count { color: var(--muted); font-size: 0.8125rem; margin-top: 4px; }
+  .dlg .bar .fill { background: var(--done); }
+  .steps { list-style: none; margin: 16px 0 0; padding: 0; }
+  .steps li { position: relative; display: grid; grid-template-columns: 26px 1fr; grid-gap: 10px; gap: 10px; padding-bottom: 14px; }
+  .steps li:not(:last-child)::before { content: ""; position: absolute; left: 8px; top: 24px; bottom: 0; width: 2px; background: var(--rule); }
+  .steps li.done:not(:last-child)::before { background: var(--done); }
+  .steps .icon { width: 18px; height: 18px; border-radius: 50%; display: inline-grid; place-items: center; font-size: 11px; font-weight: 700; margin-top: 2px; }
+  .steps .icon.done { background: var(--done); color: var(--card); }
+  .steps .icon.current { background: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
+  .steps .icon.todo { border: 2px solid var(--idle); }
+  .steps .st { font-weight: 600; }
+  .steps li.todo .st { color: var(--text-2); }
+  .steps .now { color: var(--accent); font-size: 0.75rem; font-weight: 700; margin-left: 6px; }
+  .steps .dt { color: var(--text-2); margin-top: 2px; font-size: 0.875rem; }
+  .steps .nt { color: var(--muted); font-size: 0.8125rem; margin-top: 2px; }
+  /* Discuss in the plan window, as on the plan page: the next message to the agent is about this plan or step. */
+  .dlg-head .disc { margin: 2px 0 0 auto; }
+  .dlg-head .disc + .close { margin-left: 4px; }
+  .disc { flex: none; font: inherit; font-size: 0.8125rem; font-weight: 600; color: var(--accent); background: none; border: 1px solid var(--rule); border-radius: 999px; padding: 2px 10px; cursor: pointer; }
+  .disc:hover, .disc[aria-expanded="true"] { background: var(--accent-soft); border-color: var(--accent); }
+  .disc:focus-visible, .discuss button:focus-visible, .discuss input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .steps .disc { margin-left: 8px; padding: 0 8px; font-size: 0.75rem; vertical-align: 1px; opacity: 0; }
+  .steps li:hover .disc, .steps li:focus-within .disc, .steps .disc[aria-expanded="true"] { opacity: 1; }
+  @media (hover: none) { .steps .disc { opacity: 1; } }
+  .discuss { position: relative; margin: 10px 0 4px; padding: 12px 40px 12px 14px; border: 1px solid var(--accent); background: var(--accent-soft); border-radius: 12px; font-size: 0.875rem; color: var(--text-2); }
+  .discuss p { margin: 0; }
+  .discuss strong { color: var(--text); }
+  .discuss .d-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .no-flex-gap .discuss .d-acts > * + * { margin-left: 8px; }
+  .discuss .ag { font: inherit; font-weight: 600; border: 0; border-radius: 10px; padding: 6px 12px; cursor: pointer; background: var(--ag); color: var(--ag-ink); }
+  .discuss .ag:hover { background: var(--ag-hover); }
+  .discuss .ag .st { font-weight: 400; opacity: 0.85; }
+  .discuss .ag[disabled] { opacity: 0.6; cursor: default; }
+  .discuss .d-quiet { display: flex; align-items: center; gap: 6px; margin-top: 10px; font-size: 0.8125rem; cursor: pointer; }
+  .discuss .d-msg { margin-top: 8px; }
+  .discuss .d-msg.bad { color: var(--warn); }
+  .discuss .d-close { position: absolute; top: 6px; right: 6px; width: 28px; height: 28px; border: 0; background: none; color: var(--muted); font-size: 1.125rem; line-height: 1; border-radius: 8px; cursor: pointer; }
+  .discuss .d-close:hover { background: var(--card); color: var(--text); }
+  .discuss.done { border-color: var(--green-line); background: var(--green-bg); }
+  .discuss .d-cancel, .pending .d-cancel { font: inherit; font-weight: 600; color: var(--accent); background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; }
+  .pending { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin: 12px 0 0; padding: 8px 12px; border-radius: 10px; background: var(--accent-soft); color: var(--text-2); font-size: 0.8125rem; }
+  .pending strong { color: var(--text); }
+  .dlg-foot { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; border-top: 1px solid var(--rule); padding-top: 12px; margin-top: 4px; font-size: 0.8125rem; color: var(--muted); }
+  .actions { display: flex; gap: 8px; margin-top: auto; flex-wrap: wrap; align-items: center; }
+
+  /* Dropping files onto a project */
+  .drop-msg { font-size: 0.8125rem; color: var(--text-2); overflow-wrap: anywhere; }
+  .drop-msg b { font-weight: 600; color: var(--text); }
+  body.dragging [data-drop] { outline: 2px dashed color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: 3px; }
+  body.dragging [data-drop].drop-here { outline: 3px solid var(--accent); outline-offset: 3px; }
+  body.dragging .card[data-drop] { position: relative; }
+  body.dragging .card[data-drop]::after { content: "Drop to add to ai-exchange/inbox/"; position: absolute; inset: auto 12px 12px 12px; text-align: center; font-size: 0.8125rem; font-weight: 600; color: var(--accent); background: var(--card); border-radius: 8px; padding: 6px; pointer-events: none; }
+  .row .status .drop-msg { white-space: normal; }
+
+  /* Compact view */
+  /* One grid for all rows (rows use its columns as a subgrid), so the buttons column is as wide as the widest row needs and every row lines up. */
+  .rows { margin-top: 20px; background: var(--card); border: 1px solid var(--rule); border-radius: 14px; overflow: hidden; display: grid; grid-template-columns: 32px minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 2fr) 92px auto; column-gap: 12px; }  /* 32px: the row padding (16px) sits in the dot column */
+  .row { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; row-gap: 4px; align-items: center; padding: 12px 16px; border-top: 1px solid var(--rule); font-size: 0.875rem; }
+  .row > * { min-width: 0; }
+  .row:first-child { border-top: 0; }
+  .row.needs-you { background: var(--red-bg); }
+  .row.working { background: var(--green-bg); }
+  .row.waiting { background: var(--yellow-bg); }
+  .row.missing { opacity: 0.6; }
+  .row .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .status { color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row.needs-you .status { color: var(--red-ink); font-weight: 600; }
+  .row.working .status { color: var(--green-ink); }
+  .row.waiting .status { color: var(--yellow-ink); }
+  .row .step { color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .step .plan-open { display: inline; width: auto; margin: 0; padding: 2px 4px; color: inherit; font: inherit; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .step .plan-open:hover { text-decoration: underline; }
+  .row .step .muted { color: var(--muted); }
+  .row .prog { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 0.75rem; }
+  .row .prog .bar { margin: 0; flex: 1; }
+  .row .acts { display: flex; gap: 6px; justify-content: end; align-items: center; }
+  .row .acts .forget.spacer { visibility: hidden; }  /* keeps the Plans buttons lined up on rows without × */
+  @media (max-width: 760px) {
+    .rows { grid-template-columns: 32px minmax(0, 1fr) auto; }
+    .row .status { grid-column: 2 / 4; grid-row: 2; }
+    .row .step, .row .prog { display: none; }
+  }
+
+  /* ---------- Remote dashboard alerts: banner, pulsing card, sound button ---------- */
+  .alert { margin-top: 16px; border: 1px solid var(--red-line); background: var(--red-bg); color: var(--red-ink); border-radius: 12px; padding: 12px 16px; font-size: 1rem; }
+  .alert strong { font-weight: 700; }
+  .card.flash { -webkit-animation: flash 1.6s ease-in-out infinite; animation: flash 1.6s ease-in-out infinite; }
+  .row.flash { -webkit-animation: flash-row 1.6s ease-in-out infinite; animation: flash-row 1.6s ease-in-out infinite; }    /* inside: the list clips */
+  @-webkit-keyframes flash { 50% { box-shadow: 0 0 0 4px var(--red-line); } }
+  @keyframes flash { 50% { box-shadow: 0 0 0 4px var(--red-line); } }
+  @-webkit-keyframes flash-row { 50% { box-shadow: inset 0 0 0 3px var(--red-line); } }
+  @keyframes flash-row { 50% { box-shadow: inset 0 0 0 3px var(--red-line); } }
+  @media (prefers-reduced-motion: reduce) { .card.flash, .row.flash { -webkit-animation: none; animation: none; box-shadow: 0 0 0 3px var(--red-line); } .row.flash { box-shadow: inset 0 0 0 3px var(--red-line); } }
+  .sound { display: -webkit-inline-flex; display: inline-flex; -webkit-align-items: center; align-items: center; -webkit-justify-content: center; justify-content: center;
+    min-width: 34px; height: 32px; padding: 0 8px; border: 1px solid var(--rule); background: var(--card); border-radius: 10px; cursor: pointer; color: var(--muted); font: inherit; font-size: 0.8125rem; }
+  .sound[hidden] { display: none; }
+  .sound svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; -webkit-flex: none; flex: none; }
+  .sound span { margin-left: 6px; }
+  .sound.on { color: var(--accent); }
+  .sound.locked { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+
+  /* ---------- Old browsers (the remote dashboard on an old iPad: Safari 10) ---------- */
+  /* No gap in flex layouts (Safari before 14.1): the script below sets no-flex-gap, these margins stand in. */
+  .no-flex-gap .card > * + * { margin-top: 12px; }
+  /* Safari 10 gets a grid's height wrong inside a flex column (the status line was drawn over the plan): plain blocks. */
+  .no-flex-gap .sessions { display: block; }
+  .no-flex-gap .sessions > * + * { margin-top: 6px; }
+  .no-flex-gap .card > * { -webkit-flex-shrink: 0; flex-shrink: 0; }
+  .no-flex-gap .card > .actions { margin-top: auto; padding-top: 12px; }
+  .no-flex-gap .card-head > * + *, .no-flex-gap .session > * + * { margin-left: 10px; }
+  .no-flex-gap .card-head > .forget { margin-left: auto; }
+  .no-flex-gap .tools > * + *, .no-flex-gap .actions > * + *, .no-flex-gap .row .acts > * + * { margin-left: 8px; }
+  .no-flex-gap .row .prog > * + * { margin-left: 6px; }
+  .no-flex-gap header > * + * { margin-left: 24px; }
+  .no-flex-gap .dlg-head > * + *, .no-flex-gap .dlg-foot > * + * { margin-left: 12px; }
+  /* No subgrid (Safari before 16): every compact row gets the columns itself. */
+  @supports not (grid-template-columns: subgrid) {
+    .rows { display: block; }
+    .row { grid-template-columns: 32px minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 2fr) 92px auto; grid-column-gap: 12px; column-gap: 12px; }
+    @media (max-width: 760px) { .row { grid-template-columns: 32px minmax(0, 1fr) auto; } }
+  }
+  /* No color-mix (Safari before 16.2): plain colours instead of the transparent mixes. */
+  @supports not (color: color-mix(in srgb, red 50%, blue)) {
+    .plan { border-top: 1px solid var(--rule); }
+    .bar { background: var(--track); }
+    .agent.ag-claude, .agent.ag-codex, .agent.ag-copilot { border-color: var(--ag); }
+    .plan-open:hover { background: var(--track); }
+    .btn.start-alt:hover { background: var(--track); }
+    @keyframes pulse { 0% { box-shadow: 0 0 0 0 var(--green-dot); } 100% { box-shadow: 0 0 0 7px transparent; } }
+  }
+  .steps .icon { align-items: center; justify-items: center; }  /* place-items is newer (Safari 11) */
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1><svg class="mark" viewBox="2 2 60 60" aria-hidden="true"><g fill="currentColor"><path d="M32 2a30 30 0 1 0 0 60a30 30 0 1 0 0-60zM32 7.5a24.5 24.5 0 1 1 0 49a24.5 24.5 0 1 1 0-49z"/><path d="M32 12L47 17L32 22z"/><path d="M29 12h6v47h-6z"/><path d="M21 26h22a3 3 0 0 1 0 6H21a3 3 0 0 1 0-6z"/><path d="M23 31h18l-3.2 11.5a2 2 0 0 1-1.9 1.5h-7.8a2 2 0 0 1-1.9-1.5z"/></g></svg>Agent<b>crowsnest</b><span class="where" id="where"></span></h1>
+      <p id="summary">Loading…</p>
+    </div>
+    <div class="tools">
+      <div class="seg" role="group" aria-label="View">
+        <button type="button" data-view="cards">Cards</button>
+        <button type="button" data-view="compact">Compact</button>
+      </div>
+      <span class="bell-wrap">
+        <button type="button" class="bell" id="notify" data-level="off" aria-label="Notifications: off" hidden>
+          <svg class="on" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+          <svg class="off" viewBox="0 0 24 24" aria-hidden="true"><path d="M8.7 3A6 6 0 0 1 18 8a21.3 21.3 0 0 0 .6 5"/><path d="M17 17H3s3-2 3-9a4.67 4.67 0 0 1 .3-1.7"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/><path d="m2 2 20 20"/></svg>
+        </button>
+        <span class="bell-tip" id="notify-tip" role="status" aria-live="polite"></span>
+      </span>
+      <button type="button" class="sound" id="sound" hidden></button>
+      <button type="button" class="iconbtn" id="settings-btn" aria-label="Settings" title="Settings">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+      </button>
+    </div>
+  </header>
+  <div id="alert" role="status" aria-live="assertive"></div>
+  <div id="banner"></div>
+  <div id="update" aria-live="polite"></div>
+  <div id="tip"></div>
+  <div id="content" aria-live="polite"></div>
+  <footer>
+    <div class="foot-links">Agentcrowsnest<span id="foot-version"></span> · <a href="https://github.com/mertsenyurt/agentcrowsnest#readme" target="_blank" rel="noopener noreferrer">Help</a> · <a href="https://github.com/mertsenyurt/agentcrowsnest/issues/new" target="_blank" rel="noopener noreferrer">Report a problem</a> · <a href="https://github.com/mertsenyurt/agentcrowsnest" target="_blank" rel="noopener noreferrer">GitHub</a></div>
+    Made with <span aria-label="love">♥</span> in Berlin by <a href="https://www.linkedin.com/in/mertsenyurt/" target="_blank" rel="noopener noreferrer">Mert Şenyurt</a>
+  </footer>
+</main>
+<dialog id="plan-dialog" aria-labelledby="plan-dialog-title"><div class="dlg"></div></dialog>
+<dialog id="settings-dialog" aria-labelledby="settings-title"><div class="dlg"></div></dialog>
+<script>
+  // If the main script can't run (an old browser), say so instead of leaving "Loading…" forever.
+  // Flex layouts without gap support (Safari before 14.1) get margins instead (see no-flex-gap in the styles).
+  (function () {
+    var d = document.createElement('div');
+    d.style.cssText = 'display:flex;flex-direction:column;row-gap:1px;position:absolute;visibility:hidden';
+    d.innerHTML = '<div></div><div></div>';
+    document.body.appendChild(d);
+    if (d.scrollHeight !== 1) document.documentElement.className += ' no-flex-gap';
+    document.body.removeChild(d);
+  })();
+  window.onerror = function (msg, src, line) {
+    var el = document.getElementById('summary');
+    if (el) el.textContent = 'This browser couldn\u2019t run the page: ' + msg + (line ? ' (line ' + line + ')' : '');
+  };
+</script>
+<script>
+(function () {  // keeps every name local: Safari 10 refuses a top-level let/const named like an element id (id="tip")
+  const POLL_MS = 2000;
+  const REMOTE = document.documentElement.hasAttribute('data-remote');  // the view-only dashboard on another device
+  const AGENTS = { claude: 'Claude Code', codex: 'Codex CLI', copilot: 'Copilot CLI' };
+  const STATUS = { 'needs-you': 'Needs you', working: 'Working', waiting: 'Waiting' };
+  const STATUS_HINT = { 'needs-you': 'A permission prompt or a question is waiting for your answer', working: 'The agent is working', waiting: 'Waiting for your next prompt' };
+  const RANK = { 'needs-you': 0, working: 1, waiting: 2, none: 3 };
+  // Tips: one is shown at random when the overview opens (see "Tips" below). Every new overview feature adds one.
+  // id: short and fixed (the browser remembers hidden tips by id; never change or reuse one). text: one or two short
+  // sentences, **bold** for button names.
+  const TIPS = [
+    { id: 'colours', text: 'Card colours: **red** = the agent needs you, **green** = working, **yellow** = waiting for your next prompt.' },
+    { id: 'drop', text: 'Drag files from Finder onto a project to save them in its ai-exchange/inbox/. Then tell the agent, e.g. “look at the screenshot I just dropped”.' },
+    { id: 'terminal', text: '**Terminal** brings that agent’s terminal tab to the front.' },
+    { id: 'start', text: 'On a project without a running agent, **Start Claude** or **Start Codex** opens a new terminal there and starts the agent.' },
+    { id: 'folder', text: '**Folder** opens the project’s ai-exchange/ folder in Finder: drop files in, or pick up what the agent left there.' },
+    { id: 'plan', text: 'Click a project’s plan to see all its steps. **Plans** opens all its plans, and the page follows along live as the agent ticks off steps.' },
+    { id: 'discuss', text: 'On a project’s plan page, **Discuss** next to a plan or step brings the agent’s terminal to the front, and your next message there is about that step. In iTerm2 and tmux the prompt already says what it’s about.' },
+    { id: 'next-tip', text: '**Next tip** shows another tip right away. Tips you hide don’t come back unless Settings brings them back.' },
+    { id: 'search', text: 'On a project’s plan page, the search box (or **/**) finds plans, steps, bugs, decisions and things to know. Ask an agent to find something: it answers with ids like bug-4 that you can type in.' },
+    { id: 'copilot', text: 'GitHub Copilot CLI works here too: its sessions show in **purple**, with **Start Copilot** and **Discuss**. Install it, then run ./install.sh again.' },
+    { id: 'github-sync', text: 'On a project’s plan page, **Sync with GitHub** (or GitLab) on the Bugs tab turns bugs into issues and issues into bugs. Nothing is deleted on either side, and screenshots go along.' },
+    { id: 'report-bug', text: 'On a project’s plan page, the **Bugs** tab has a form: describe a bug and paste a screenshot. An agent tidies it up within seconds and may add questions; a red dot shows when it has.' },
+    { id: 'bugs', text: 'On a project’s plan page, **Bugs** lists what doesn’t work yet. Tell an agent about a bug and it notes it there; **Discuss** on a bug hands it to an agent.' },
+    { id: 'decisions', text: 'On a project’s plan page, **Open decisions** lists the choices put off for later, and **Things to know** what the agent thinks you should know or do yourself. **Discuss** works on each of them too.' },
+    { id: 'plans-db', text: 'Plans are kept in one database for all projects, so every new agent session already knows the plan and step in progress. Just ask “where are we?”.' },
+    { id: 'bell', text: 'The bell turns on notifications: **red** = only when an agent needs you, **blue** = also when it finishes.' },
+    { id: 'compact', text: '**Compact** shows one line per project, handy when you work on many projects.' },
+    { id: 'tab-count', text: 'The browser tab counts the agents that need you, e.g. “(1) Agentcrowsnest”. Keep the overview open in a pinned tab.' },
+    { id: 'bookmark', text: 'Bookmark http://localhost:47800. The helper starts with your first agent session, nothing to keep running.' },
+    { id: 'settings', text: '**Settings** (the gear) shows your Agentcrowsnest version and checks for updates right away.' },
+    { id: 'discuss-window', text: 'Click a card’s plan to see all its steps. **Discuss** next to a step brings an agent’s terminal forward, and your next message there is about that step.' },
+    { id: 'reorder', text: 'On a project’s plan page, drag a plan under **Coming up** by its handle to change the order. Agents see the new order too.' },
+    { id: 'appearance', text: '**Settings** → **Appearance** picks Light or Dark for this browser, or Automatic to follow your system. The plan pages follow it too.' },
+    { id: 'remote', text: '**Settings** → **Remote dashboard** shows this overview on an iPad or another computer on your network: view only, behind a PIN, with an alert when an agent needs you.' },
+    { id: 'command', text: 'In a terminal, **~/.local/bin/agentcrowsnest open** opens this page (and starts the helper if it isn’t running). **agentcrowsnest update** installs the newest version, like the Update button.' },
+    { id: 'footer-links', text: 'At the bottom of this page: your version, **Help**, **Report a problem** (a new GitHub issue) and **GitHub**.' },
+  ];
+  // Keep this script at 2017 JavaScript: the remote dashboard must run on old iPads (Safari 10), where one newer
+  // syntax (optional chaining, nullish coalescing, object spread, flatMap ...) stops the whole page.
+  // Browsers without <dialog> (Safari before 15.4): show and hide the box with the open attribute instead.
+  document.querySelectorAll('dialog').forEach((d) => {
+    if (typeof d.showModal === 'function') return;
+    d.classList.add('no-dialog');
+    Object.defineProperty(d, 'open', { get: () => d.hasAttribute('open') });
+    d.showModal = () => d.setAttribute('open', '');
+    d.close = () => { if (!d.hasAttribute('open')) return; d.removeAttribute('open'); d.dispatchEvent(new Event('close')); };
+  });
+  const pick = (a, b) => (a === undefined || a === null ? b : a);
+  const esc = (s) => String(pick(s, '')).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  // Browser storage. The keys keep their names from before the rename (agent-overview-*), so browsers keep what
+  // they remember (view, notifications, hidden tips).
+  const store = {
+    get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+    set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
+  };
+
+  let state = null;          // last /api/state
+  let clockSkew = 0;         // server time - browser time (ms)
+  let lastKey = '';          // what was rendered last (skip re-rendering when nothing changed)
+  const plans = {};          // project id -> { modified, data }
+  const messages = {};       // session id -> short message after a Focus click
+  let previousStatus = new Map();  // session id -> status at the last refresh (for notifications)
+
+  // ---------- Plans: from the helper's plans database (open plans; finished ones are only counted) ----------
+  const loading = new Set();  // project ids being fetched
+  function loadPlans(p) {
+    const id = p.id, modified = p.plans.modified;
+    loading.add(id);
+    fetch('/api/plans/' + encodeURIComponent(id) + '?done=0', { credentials: 'same-origin' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        plans[id] = { modified: modified, data: data && typeof data === 'object' ? data : null };
+        render();
+        renderDialog();  // an open plan follows changes live
+      })
+      .catch(() => {})
+      .then(() => { loading.delete(id); });
+  }
+
+  function planSummary(id) {
+    const data = plans[id] && plans[id].data;
+    const list = data && Array.isArray(data.plans) ? data.plans : [];
+    if (!list.length) return data && data.done_total ? { label: 'No current plan', title: '', steps: null, plan: null } : null;
+    const current = list.find((x) => x.id === data.current && x.status === 'current') || list.find((x) => x.status === 'current');
+    if (!current) {
+      const next = list.find((x) => x.status === 'future');
+      return { label: next ? 'Next plan' : 'No current plan', title: next ? next.title : '', steps: null, plan: next || null };
+    }
+    const steps = Array.isArray(current.steps) ? current.steps : null;
+    if (!steps || !steps.length) return { label: 'Current plan', title: current.title, steps: null, plan: current };
+    const done = steps.filter((s) => s.status === 'done').length;
+    const i = steps.findIndex((s) => s.status === 'current');
+    return { label: 'Current plan', title: current.title, done, total: steps.length, step: i >= 0 ? { n: i + 1, title: steps[i].title } : null, steps, plan: current };
+  }
+
+  // ---------- Time ----------
+  function ago(iso) {
+    if (!iso) return '';
+    const s = Math.max(0, Math.round((Date.now() + clockSkew - Date.parse(iso)) / 1000));
+    if (s < 10) return 'just now';
+    if (s < 60) return `${s} s`;
+    const m = Math.floor(s / 60);
+    if (m < 60) return `${m} min`;
+    const h = Math.floor(m / 60);
+    if (h < 24) return `${h} h ${m % 60} min`;
+    const d = Math.floor(h / 24);
+    return d === 1 ? '1 day' : `${d} days`;
+  }
+  const since = (iso) => `<span class="since" data-since="${esc(iso)}">${esc(ago(iso))}</span>`;
+  // data-ago: "5 min ago" instead of "5 min"
+  const agoLabel = (iso) => { const t = ago(iso); return t && t !== 'just now' ? `${t} ago` : t; };
+  const agoText = (el) => (el.hasAttribute('data-ago') ? agoLabel(el.dataset.since) : ago(el.dataset.since));
+  function tick() { document.querySelectorAll('[data-since]').forEach((el) => { el.textContent = agoText(el); }); }
+
+  // ---------- Model ----------
+  function projectStatus(p) {
+    if (!p.sessions.length) return 'none';
+    return p.sessions.map((s) => s.status).sort((a, b) => pick(RANK[a], 9) - pick(RANK[b], 9))[0] || 'none';
+  }
+  // Fixed order: by name, so cards never move when a status changes (the colours show the status).
+  const byName = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }) || a.id.localeCompare(b.id);
+  function sortedProjects() { return [...state.projects].sort(byName); }
+  // Sessions in a card: in the order they started.
+  const byStart = (a, b) => String(a.started || '').localeCompare(String(b.started || '')) || String(a.id).localeCompare(String(b.id));
+
+  // ---------- Rendering ----------
+  // View: ?view=cards|compact in the address, else the last choice, else compact from 7 projects on.
+  let view = new URLSearchParams(location.search).get('view') || store.get('agent-overview-view');
+  if (view !== 'cards' && view !== 'compact') view = null;
+  function currentView() { return view || (state && state.projects.length > 6 ? 'compact' : 'cards'); }
+
+  const FOCUS_TITLE = {
+    tab: "Bring this agent's terminal tab to the front",
+    window: 'Bring the editor window with this project to the front (not the terminal panel)',
+    app: "Bring this agent's terminal app to the front (it can't pick the tab)",
+  };
+  function focusButton(s, primary) {
+    if (!s.focus || REMOTE) return '';
+    return `<button type="button" class="btn${primary ? ' primary' : ''}" data-focus="${esc(s.id)}" title="${esc(FOCUS_TITLE[s.focus] || FOCUS_TITLE.tab)}">${s.focus === 'window' ? 'Editor' : 'Terminal'}</button>`;
+  }
+  // Start: projects without a running agent get a button in the agent's colour that opens a new terminal there and starts the agent
+  // last used there. If another agent was used there too, a lighter button next to it starts that one.
+  const SHORT = { claude: 'Claude', codex: 'Codex', copilot: 'Copilot' };
+  const agClass = (a) => SHORT[a] ? ` ag-${a}` : '';  // the agent's colour (see --claude / --codex)
+  const agentName = (a) => `<span class="ag-name${agClass(a)}">${esc(AGENTS[a] || a)}</span>`;
+  function startButton(p) {
+    if (p.sessions.length || p.missing || REMOTE) return '';
+    const agent = SHORT[p.agent] ? p.agent : 'claude';
+    const others = (p.agents || []).filter((a) => SHORT[a] && a !== agent);
+    const busy = starting[p.id] && starting[p.id] > Date.now();
+    const where = `a new ${esc(p.start_terminal || 'terminal')} ${p.start_terminal === 'Terminal' ? 'window' : 'tab'} in this project`;
+    const main = `<button type="button" class="btn start${agClass(agent)}" data-start="${esc(p.id)}" data-agent="${esc(agent)}"${busy ? ' disabled' : ''} title="Open ${where} and start ${esc(AGENTS[agent])}">${busy ? 'Starting…' : `Start ${SHORT[agent]}`}</button>`;
+    if (busy || !others.length) return main;
+    return `<span class="starts">${main}${others.map((a) => `<button type="button" class="btn start-alt${agClass(a)}" data-start="${esc(p.id)}" data-agent="${esc(a)}" title="Open ${where} and start ${esc(AGENTS[a])}" aria-label="Start ${esc(SHORT[a])}">${SHORT[a]}</button>`).join('')}</span>`;
+  }
+  function startMsg(p) { return messages['p:' + p.id] ? `<div class="msg">${esc(messages['p:' + p.id])}</div>` : ''; }
+  function plansLink(p) {
+    return p.plans && p.plans.page && !REMOTE ? `<a class="btn" href="${esc(p.plans.page)}" target="_blank" rel="noopener" data-newtab>Plans</a>` : '';
+  }
+  // Folder: shows the project's ai-exchange/ folder in Finder.
+  function folderButton(p) {
+    return p.missing || REMOTE ? '' : `<button type="button" class="btn" data-folder="${esc(p.id)}" title="Open ai-exchange/ in Finder">Folder</button>`;
+  }
+  function statusText(s) { return `<strong title="${esc(STATUS_HINT[s.status] || '')}">${esc(STATUS[s.status] || s.status)}</strong> · ${since(s.since)}`; }
+
+  function card(p) {
+    const st = projectStatus(p);
+    const mixed = new Set(p.sessions.map((s) => s.agent)).size > 1;  // name the agent per session only when they differ
+    const sessions = p.sessions.length
+      ? `<div class="sessions">${p.sessions
+          .slice().sort(byStart)
+          .map((s) => `<div class="session ${esc(s.status)}"><span class="dot ${esc(s.status)}" aria-hidden="true"></span><div class="what">${statusText(s)}${mixed ? ` <span class="since">·</span> ${agentName(s.agent)}` : ''}${messages[s.id] ? `<div class="msg">${esc(messages[s.id])}</div>` : ''}</div>${focusButton(s, s.status === 'needs-you')}</div>`)
+          .join('')}</div>`
+      : `<div class="session"><span class="dot none" aria-hidden="true"></span><div class="what">${p.missing ? '<strong>Folder not found</strong>' : 'No agent running'}${p.last_seen ? ` · <span class="since">last seen ${since(p.last_seen)} ago</span>` : ''}${startMsg(p)}</div></div>`;
+    const ps = p.plans ? planSummary(p.id) : null;
+    let plan = '<div class="plan none">No plans yet</div>';
+    if (p.plans && !plans[p.id]) plan = '<div class="plan none">Loading plans…</div>';
+    else if (ps) {
+      let inner = `<span class="label">${esc(ps.label)}</span>${ps.title ? `<span class="title">${esc(ps.title)}</span>` : ''}`;
+      if (ps.total) {
+        inner += ps.step ? `<span class="step">${ps.step.n}. ${esc(ps.step.title)}</span>` : '';
+        inner += `<span class="bar" role="img" aria-label="${ps.done} of ${ps.total} steps done"><span class="fill" style="width:${Math.round((ps.done / ps.total) * 100)}%"></span></span><span class="count">${ps.done} of ${ps.total} steps done</span>`;
+      } else if (ps.title && ps.label === 'Current plan') inner += '<span class="count">Steps not planned yet</span>';
+      // The plan area is a button: a click shows the whole plan.
+      plan = ps.plan
+        ? `<div class="plan"><button type="button" class="plan-open" data-plan="${esc(p.id)}" title="Show the whole plan">${inner}</button></div>`
+        : `<div class="plan">${inner}</div>`;
+    }
+    const agent = mixed ? null : p.sessions[0] ? p.sessions[0].agent : p.agent;
+    const forget = p.sessions.length || REMOTE ? '' : `<button type="button" class="forget" data-forget="${esc(p.id)}" title="Remove from this list (it comes back when an agent starts there)" aria-label="Remove ${esc(p.name)} from the list">×</button>`;
+    return `<article class="card ${esc(st)}${p.missing ? ' missing' : ''}${REMOTE && alerting(p) ? ' flash' : ''}"${p.missing || REMOTE ? '' : ` data-drop="${esc(p.id)}"`}>
+      <div class="card-head"><span class="dot ${esc(st)}" aria-hidden="true"></span><h2 title="${esc(p.path)}">${esc(p.name)}</h2>${agent ? `<span class="agent${agClass(agent)}">${esc(AGENTS[agent] || agent)}</span>` : ''}${forget}</div>
+      ${sessions}${plan}${uploadLine(p)}
+      ${plansLink(p) || folderButton(p) || startButton(p) ? `<div class="actions">${plansLink(p)}${folderButton(p)}${startButton(p)}${messages['f:' + p.id] ? `<span class="msg">${esc(messages['f:' + p.id])}</span>` : ''}</div>` : ''}
+    </article>`;
+  }
+
+  function row(p) {
+    const st = projectStatus(p);
+    const ps = p.plans ? planSummary(p.id) : null;
+    const lead = p.sessions.slice().sort((a, b) => RANK[a.status] - RANK[b.status])[0];
+    const status = lead
+      ? `${esc(STATUS[lead.status] || lead.status)} · ${since(lead.since)}${p.sessions.length > 1 ? ` <span class="since">(+${p.sessions.length - 1})</span>` : ''}`
+      : p.missing ? 'Folder not found' : '<span class="since">No agent running</span>';
+    const stepText = ps ? (ps.step ? `${esc(ps.step.n)}. ${esc(ps.step.title)} <span class="muted">· ${esc(ps.title)}</span>` : `<span class="muted">${esc(ps.title || ps.label)}</span>`) : '<span class="muted">No plans yet</span>';
+    const step = ps && ps.plan ? `<button type="button" class="plan-open" data-plan="${esc(p.id)}" title="Show the whole plan">${stepText}</button>` : stepText;
+    const prog = ps && ps.total ? `<div class="bar"><div class="fill" style="width:${Math.round((ps.done / ps.total) * 100)}%"></div></div>${ps.done}/${ps.total}` : '';
+    const msg = lead && messages[lead.id] ? `<span class="msg">${esc(messages[lead.id])}</span>` : !lead && messages['p:' + p.id] ? `<span class="msg">${esc(messages['p:' + p.id])}</span>` : '';
+    return `<div class="row ${esc(st)}${p.missing ? ' missing' : ''}${REMOTE && alerting(p) ? ' flash' : ''}"${p.missing || REMOTE ? '' : ` data-drop="${esc(p.id)}"`}>
+      <span class="dot ${esc(st)}" aria-hidden="true"></span>
+      <span class="name" title="${esc(p.path)}">${esc(p.name)}${[...new Set(p.sessions.map((s) => s.agent))].map((a) => ` <span class="ag-name ag-small${agClass(a)}">${esc(SHORT[a] || a)}</span>`).join('')}</span>
+      <span class="status">${status}${msg}${uploadLine(p)}</span>
+      <span class="step">${step}</span>
+      <span class="prog">${prog}</span>
+      <span class="acts">${lead ? focusButton(lead, lead.status === 'needs-you') : startButton(p)}${plansLink(p)}${lead || REMOTE ? '<span class="forget spacer" aria-hidden="true">×</span>' : `<button type="button" class="forget" data-forget="${esc(p.id)}" title="Remove from this list" aria-label="Remove ${esc(p.name)} from the list">×</button>`}</span>
+    </div>`;
+  }
+
+  function render() {
+    if (!state) return;
+    const v = currentView();
+    document.querySelectorAll('.seg button[data-view]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.view === v)));
+    const projects = sortedProjects();
+    const key = JSON.stringify([v, projects.map((p) => [p.id, p.missing, p.last_seen, p.agent, p.agents, p.start_terminal, p.sessions.map((s) => [s.id, s.status, s.since, s.asks])]), projects.map((p) => plans[p.id] && plans[p.id].modified), messages, uploads, starting]);
+    if (key !== lastKey) {
+      lastKey = key;
+      const el = document.getElementById('content');
+      // Re-rendering replaces the buttons: remember which one had keyboard focus and give it back afterwards.
+      const a = document.activeElement && el.contains(document.activeElement) ? document.activeElement : null;
+      const refocus = a && (a.dataset.focus ? `[data-focus="${CSS.escape(a.dataset.focus)}"]`
+        : a.dataset.start ? `[data-start="${CSS.escape(a.dataset.start)}"][data-agent="${CSS.escape(a.dataset.agent)}"]`
+        : a.dataset.forget ? `[data-forget="${CSS.escape(a.dataset.forget)}"]`
+        : a.dataset.folder ? `[data-folder="${CSS.escape(a.dataset.folder)}"]`
+        : a.dataset.plan ? `[data-plan="${CSS.escape(a.dataset.plan)}"]`
+        : a.getAttribute('href') ? `a[href="${CSS.escape(a.getAttribute('href'))}"]` : null);
+      requestAnimationFrame(() => { if (refocus) { const b = el.querySelector(refocus); if (b) b.focus({ preventScroll: true }); } });
+      if (!projects.length) {
+        el.innerHTML = '<div class="empty">No projects yet. Start Claude Code (or Codex CLI) in a project folder and it appears here.</div>';
+      } else {
+        el.innerHTML = v === 'compact' ? `<div class="rows">${projects.map(row).join('')}</div>` : `<div class="cards">${projects.map(card).join('')}</div>`;
+      }
+    }
+    // Summary line and tab title
+    const all = [].concat(...state.projects.map((p) => p.sessions));
+    const n = (st) => all.filter((s) => s.status === st).length;
+    const parts = [];
+    if (n('needs-you')) parts.push(`<span class="needs">${n('needs-you')} need${n('needs-you') === 1 ? 's' : ''} you</span>`);
+    if (n('working')) parts.push(`${n('working')} working`);
+    if (n('waiting')) parts.push(`${n('waiting')} waiting`);
+    const projectsText = `${state.projects.length} project${state.projects.length === 1 ? '' : 's'}`;
+    document.getElementById('summary').innerHTML = [projectsText, ...parts].join(' · ') + (all.length ? '' : ' · no agent running');
+    // The remote dashboard names its computer, so dashboards of several computers can be told apart.
+    const where = REMOTE && state.computer ? state.computer : '';
+    document.getElementById('where').textContent = where ? ` on ${where}` : '';
+    document.title = (n('needs-you') ? `(${n('needs-you')}) ` : '') + 'Agentcrowsnest' + (where ? ` · ${where}` : '');
+    tick();
+  }
+
+  // ---------- The whole plan (dialog) ----------
+  const dialog = document.getElementById('plan-dialog');
+  let dialogProject = null;   // project id shown in the dialog
+  let dialogKey = '';
+  const ICON = (st) => `<span class="icon ${esc(st)}" aria-hidden="true">${st === 'done' ? '✓' : ''}</span>`;
+  const PLAN_STATUS = { done: 'Done', current: 'In progress', future: 'Planned' };
+  function renderDialog() {
+    if (!dialogProject || !state) return;
+    const p = state.projects.find((x) => x.id === dialogProject);
+    const ps = p && planSummary(p.id);
+    const plan = ps && ps.plan;
+    const pdata = (plans[dialogProject] && plans[dialogProject].data) || {};
+    const pending = pdata.discuss || null;
+    const key = JSON.stringify([dialogProject, plans[dialogProject] && plans[dialogProject].modified, plan && plan.id, plan && plan.steps,
+      dTarget && dTarget.key, dMsg, dBusy, dTarget && p ? p.sessions.map((x) => [x.id, x.status]) : null, pending,
+      pending ? Math.ceil((pending.expires * 1000 - Date.now()) / 60000) : 0]);
+    if (key === dialogKey) return;
+    dialogKey = key;
+    dTargets = {};
+    const focused = document.activeElement && dialog.contains(document.activeElement) ? document.activeElement.getAttribute('data-discuss') : null;
+    if (!plan) { dialog.querySelector('.dlg').innerHTML = '<p>This plan isn’t there anymore.</p><button type="button" class="btn" data-close>Close</button>'; return; }
+    const steps = Array.isArray(plan.steps) ? plan.steps : [];
+    const done = steps.filter((s) => s.status === 'done').length;
+    const others = (plans[p.id].data.plans || []).length + (plans[p.id].data.done_total || 0) - 1;
+    const dates = [plan.started && `Started ${esc(plan.started)}`, plan.finished && `finished ${esc(plan.finished)}`].filter(Boolean).join(', ');
+    dialog.querySelector('.dlg').innerHTML = `
+      <div class="dlg-head"><div><div class="project">${esc(p.name)} · ${esc(PLAN_STATUS[plan.status] || plan.status || '')}</div><h3 id="plan-dialog-title">${esc(plan.title)}</h3></div>
+        ${CAN_DISCUSS ? discButton(dPlanTarget(plan)) : ''}<button type="button" class="close" data-close aria-label="Close">×</button></div>
+      ${CAN_DISCUSS ? pendingBar(pending) + dPanel(`plan:${plan.id}`, p, pdata) : ''}
+      ${plan.summary ? `<p class="summary">${esc(plan.summary)}</p>` : ''}
+      ${dates ? `<div class="meta">${dates}</div>` : ''}
+      ${steps.length
+        ? `<span class="bar" role="img" aria-label="${done} of ${steps.length} steps done"><span class="fill" style="width:${Math.round((done / steps.length) * 100)}%"></span></span><div class="count">${done} of ${steps.length} steps done</div>
+           <ol class="steps">${steps.map((s, i) => `<li class="${esc(s.status)}">${ICON(s.status)}<div><span class="st">${i + 1}. ${esc(s.title)}</span>${s.status === 'current' ? '<span class="now">Now</span>' : ''}${CAN_DISCUSS ? discButton(dStepTarget(plan, s.number || i + 1, s)) + dPanel(`step:${plan.id}:${s.number || i + 1}`, p, pdata) : ''}${s.detail ? `<div class="dt">${esc(s.detail)}</div>` : ''}${s.note ? `<div class="nt">${esc(s.note)}</div>` : ''}</div></li>`).join('')}</ol>`
+        : '<p class="meta">Steps not planned yet.</p>'}
+      <div class="dlg-foot"><span>${others > 0 ? `${others} other plan${others === 1 ? '' : 's'} in this project` : ''}</span>${plansLink(p).replace('>Plans<', '>All plans<')}</div>`;
+    const again = focused && dialog.querySelector(`[data-discuss="${focused.replace(/"/g, '')}"]`);
+    if (again) again.focus();
+  }
+
+  // ---------- Discuss in the plan window (the same as on the plan page, through /api/discuss) ----------
+  // Discuss on the plan or a step opens a small panel with each running agent's Terminal button (or Start); the
+  // helper notes that the next message in that terminal is about this plan or step. Not on the remote dashboard.
+  const CAN_DISCUSS = !REMOTE;
+  const D_STATUS = { working: 'working', 'needs-you': 'needs you', waiting: 'waiting' };
+  let dTargets = {};   // key -> { key, body, what }, filled while drawing
+  let dTarget = null;  // the target with the panel open
+  let dMsg = null, dBusy = false, dTimer = null;
+  const dQuiet = () => store.get(DISCUSS_QUIET) === '1';
+  const dPlanTarget = (plan) => (dTargets[`plan:${plan.id}`] = { key: `plan:${plan.id}`, body: { plan: plan.id }, what: `the plan <strong>${esc(plan.title)}</strong>` });
+  const dStepTarget = (plan, n, s) => (dTargets[`step:${plan.id}:${n}`] = { key: `step:${plan.id}:${n}`, body: { plan: plan.id, step: n }, what: `step ${esc(n)} <strong>“${esc(s.title)}”</strong> of <strong>${esc(plan.title)}</strong>` });
+  const discButton = (t) => `<button type="button" class="disc" data-discuss="${esc(t.key)}" aria-expanded="${!!dTarget && dTarget.key === t.key}" title="Your next message to the agent will be about this">Discuss</button>`;
+  function dPanel(key, p, pdata) {
+    if (!dTarget || dTarget.key !== key) return '';
+    if (dMsg && dMsg.done) return `<div class="discuss done" role="status"><p>${esc(dMsg.text)} <button type="button" class="d-cancel" data-discuss-cancel>Cancel</button></p><button type="button" class="d-close" data-discuss-close aria-label="Close">×</button></div>`;
+    const sessions = p.sessions;
+    const acts = sessions.length
+      ? sessions.map((x) => `<button type="button" class="ag ag-${esc(x.agent)}" data-discuss-session="${esc(x.id)}"${dBusy ? ' disabled' : ''}>Terminal · ${esc(SHORT[x.agent] || x.agent)} <span class="st">${esc(D_STATUS[x.status] || x.status || '')}</span></button>`).join('')
+      : (pdata.agents || ['claude']).map((a) => `<button type="button" class="ag ag-${esc(a)}" data-discuss-start="${esc(a)}"${dBusy ? ' disabled' : ''}>Start ${esc(SHORT[a] || a)}</button>`).join('');
+    const hint = sessions.length > 1 ? 'Pick the agent:' : sessions.length ? '' : 'No agent is running in this project.';
+    return `<div class="discuss" role="group" aria-label="Discuss">
+      <p>Your next message to the agent will be about ${dTarget.what}.${hint ? ` ${hint}` : ''}</p>
+      <div class="d-acts">${acts}</div>
+      <label class="d-quiet"><input type="checkbox" data-discuss-quiet${dQuiet() ? ' checked' : ''}> Don’t show this again</label>
+      ${dMsg ? `<p class="d-msg${dMsg.bad ? ' bad' : ''}" role="alert">${esc(dMsg.text)}</p>` : ''}
+      <button type="button" class="d-close" data-discuss-close aria-label="Close">×</button>
+    </div>`;
+  }
+  // The note waiting for the next message (from the helper), with Cancel.
+  function pendingBar(n) {
+    if (!n) return '';
+    const item = n.item && typeof n.item === 'object' ? n.item : null;
+    const what = item ? `${item.kind === 'decision' ? 'the open decision' : item.kind === 'bug' ? 'the bug' : item.kind === 'github' ? 'the request' : 'the thing to know'} <strong>“${esc(item.title)}”</strong>`
+      : n.step != null ? `step ${esc(n.step)} <strong>“${esc(n.step_title)}”</strong> of <strong>${esc(n.plan_title)}</strong>` : `the plan <strong>${esc(n.plan_title)}</strong>`;
+    const mins = Math.max(1, Math.ceil((n.expires * 1000 - Date.now()) / 60000));
+    return `<div class="pending" role="status"><span>Your next message to ${esc(SHORT[n.agent] || 'the agent')} is about ${what} (${mins} more minute${mins === 1 ? '' : 's'}).</span><button type="button" class="d-cancel" data-discuss-cancel>Cancel</button></div>`;
+  }
+  const dialogPlans = () => { const p = state && state.projects.find((x) => x.id === dialogProject); if (p && p.plans && !loading.has(p.id)) loadPlans(p); };
+  function closeDiscuss() { dTarget = null; dMsg = null; dBusy = false; clearTimeout(dTimer); renderDialog(); }
+  function cancelDiscuss() {
+    const pdata = plans[dialogProject] && plans[dialogProject].data;
+    if (pdata) pdata.discuss = null;
+    dTarget = null; dMsg = null; clearTimeout(dTimer); renderDialog();
+    post('/api/discuss', { project: dialogProject, cancel: true }).catch(() => {}).then(dialogPlans);
+  }
+  function sendDiscuss(t, how) {
+    const p = state.projects.find((x) => x.id === dialogProject);
+    const who = how.session && p ? p.sessions.find((x) => x.id === how.session) : null;
+    const name = SHORT[(who && who.agent) || how.start] || 'The agent';
+    dTarget = t; dBusy = true; dMsg = null; renderDialog();
+    post('/api/discuss', Object.assign({ project: dialogProject }, t.body, how))
+      .then((r) => {
+        const d = r.data || {}, ok = r.status === 200;
+        dBusy = false;
+        if (ok || d.saved) dialogPlans();  // the waiting note shows on top
+        if (ok && how.start) dMsg = { done: true, text: `Starting ${name}${d.terminal ? ` in ${d.terminal}` : ''}. Your first message there will be about this.` };
+        else if (ok) dMsg = { done: true, text: `${name} has it: ` + (d.typed ? 'its prompt starts with what it’s about, so finish your message there.' : 'type your message in its terminal.') + (d.note ? ` (${d.note})` : '') };
+        else if (d.saved) dMsg = { done: true, text: `${name} has it. Its terminal couldn’t be brought forward, so switch to it yourself.` };
+        else dMsg = { bad: true, text: d.error || 'That didn’t work.' };
+        renderDialog();
+        if (dMsg.done) { clearTimeout(dTimer); dTimer = setTimeout(closeDiscuss, 8000); }
+      })
+      .catch(() => { dBusy = false; dMsg = { bad: true, text: 'The helper didn’t answer.' }; renderDialog(); });
+  }
+  function onDiscuss(key) {
+    const t = dTargets[key];
+    if (!t) return;
+    if (dTarget && dTarget.key === key && !dBusy) return closeDiscuss();  // a second click closes it
+    const p = state.projects.find((x) => x.id === dialogProject);
+    if (dQuiet() && p && p.sessions.length === 1) return sendDiscuss(t, { session: p.sessions[0].id });  // straight to the only agent
+    dTarget = t; dMsg = null; clearTimeout(dTimer); renderDialog();
+    const first = dialog.querySelector('.discuss .ag');
+    if (first) first.focus();
+  }
+  function openPlan(id) {
+    dialogProject = id; dialogKey = '';
+    renderDialog();
+    if (!dialog.open) dialog.showModal();
+  }
+  dialog.addEventListener('close', () => { dialogProject = null; dialogKey = ''; dTarget = null; dMsg = null; dBusy = false; clearTimeout(dTimer); });
+  dialog.addEventListener('click', (e) => {
+    if (e.target === dialog || e.target.closest('[data-close]')) return dialog.close();  // click outside the box, or Close
+    const d = e.target.closest('[data-discuss]');
+    if (d) return onDiscuss(d.getAttribute('data-discuss'));
+    if (e.target.closest('[data-discuss-close]')) return closeDiscuss();
+    if (e.target.closest('[data-discuss-cancel]')) return cancelDiscuss();
+    const sess = e.target.closest('[data-discuss-session]');
+    if (sess && dTarget) return sendDiscuss(dTarget, { session: sess.getAttribute('data-discuss-session') });
+    const st = e.target.closest('[data-discuss-start]');
+    if (st && dTarget) return sendDiscuss(dTarget, { start: st.getAttribute('data-discuss-start') });
+  });
+  dialog.addEventListener('change', (e) => {
+    if (!e.target.hasAttribute('data-discuss-quiet')) return;
+    try { if (e.target.checked) localStorage.setItem(DISCUSS_QUIET, '1'); else localStorage.removeItem(DISCUSS_QUIET); } catch (err) {}
+    settingsKey = '';
+  });
+  // Escape closes an open Discuss panel first, then the window.
+  dialog.addEventListener('cancel', (e) => { if (dTarget) { e.preventDefault(); closeDiscuss(); } });
+
+  // ---------- Drop files onto a project: they go to its ai-exchange/inbox/ ----------
+  const uploads = {};  // project id -> { busy, done, total, pct, files: [{name, path}], error }
+  function uploadLine(p) {
+    const u = uploads[p.id];
+    if (!u) return '';
+    if (u.busy) return `<div class="drop-msg">Adding ${u.total > 1 ? `${u.done + 1} of ${u.total} files` : esc(u.current)} to ai-exchange/inbox/ … ${u.pct}%</div>`;
+    const ok = u.files.length
+      ? `Added to ai-exchange/inbox/: ${u.files.map((f) => `<b>${esc(f.name)}</b>`).join(', ')}`
+      : '';
+    return `<div class="drop-msg">${ok}${u.error ? `<span class="msg"> ${esc(u.error)}</span>` : ''} <button type="button" class="forget" data-dismiss="${esc(p.id)}" aria-label="Hide this message">×</button></div>`;
+  }
+  function sendFile(projectId, file, onProgress) {
+    return new Promise((resolve) => {
+      const x = new XMLHttpRequest();
+      x.open('POST', `/api/upload?project=${encodeURIComponent(projectId)}`);
+      x.setRequestHeader('Content-Type', 'application/octet-stream');
+      x.setRequestHeader('X-File-Name', encodeURIComponent(file.name));
+      x.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
+      x.onload = () => { let d = {}; try { d = JSON.parse(x.responseText); } catch (e) {} resolve(x.status === 200 ? Object.assign({ ok: true }, d) : { ok: false, error: d.error || `Upload failed (${x.status})` }); };
+      x.onerror = () => resolve({ ok: false, error: 'The helper is not running' });
+      x.send(file);
+    });
+  }
+  async function addFiles(projectId, files, skipped) {
+    const u = uploads[projectId] = { busy: true, done: 0, total: files.length, pct: 0, current: files[0] ? files[0].name : '', files: [], error: skipped };
+    render();
+    for (const f of files) {
+      u.current = f.name;
+      const r = await sendFile(projectId, f, (frac) => { u.pct = Math.round(((u.done + frac) / u.total) * 100); render(); });
+      if (r.ok) u.files.push({ name: r.name, path: r.path });
+      else u.error = `${f.name}: ${r.error}`;
+      u.done += 1;
+    }
+    u.busy = false;
+    render();
+  }
+
+  // Drag and drop: while files are dragged over the page, every project shows as a drop target.
+  const hasFiles = (e) => e.dataTransfer && [...e.dataTransfer.types].includes('Files');
+  let dropTarget = null;
+  function markTarget(el) {
+    if (dropTarget && dropTarget !== el) dropTarget.classList.remove('drop-here');
+    dropTarget = el;
+    if (el) el.classList.add('drop-here');
+  }
+  function endDrag() { document.body.classList.remove('dragging'); markTarget(null); }
+  document.addEventListener('dragover', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();  // allow dropping (and stop the browser from opening the file)
+    document.body.classList.add('dragging');
+    const t = e.target.closest('[data-drop]');
+    markTarget(t);
+    e.dataTransfer.dropEffect = t ? 'copy' : 'none';
+  });
+  document.addEventListener('dragleave', (e) => { if (!e.relatedTarget) endDrag(); });  // left the window
+  document.addEventListener('drop', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    const t = e.target.closest('[data-drop]');
+    endDrag();
+    if (!t) return;
+    const items = [...e.dataTransfer.items];
+    const files = [];
+    let folders = 0;
+    items.forEach((it, i) => {
+      const entry = it.webkitGetAsEntry && it.webkitGetAsEntry();
+      if (entry && entry.isDirectory) folders += 1;
+      else if (it.kind === 'file') { const f = it.getAsFile(); if (f) files.push(f); }
+    });
+    const skipped = folders ? `${folders} folder${folders === 1 ? '' : 's'} skipped: drop files, not folders.` : '';
+    if (!files.length) { uploads[t.dataset.drop] = { busy: false, files: [], error: skipped || 'Nothing to add.' }; render(); return; }
+    addFiles(t.dataset.drop, files, skipped);
+  });
+
+  // ---------- Notifications ----------
+  // Bell button, three levels (only while this page is open in a tab):
+  //   off: no notifications · attention: when an agent needs you or asks you something · all: also when it finishes.
+  const notifyBtn = document.getElementById('notify');
+  const notifyTip = document.getElementById('notify-tip');
+  const LEVELS = ['off', 'attention', 'all'];
+  const LEVEL_TEXT = {
+    off: ['Notifications off', 'No desktop notifications.'],
+    attention: ['Only when an agent needs you', 'A notification when an agent waits for your approval or asks you a question.'],
+    all: ['Needs you + finished', 'Also a notification whenever an agent finishes its turn.'],
+  };
+  function notifyLevel() {
+    if (!('Notification' in window) || Notification.permission !== 'granted') return 'off';
+    const v = store.get('agent-overview-notify');
+    if (v === 'on' || v === null || v === undefined) return 'all';  // earlier on/off setting: on meant everything
+    return LEVELS.includes(v) ? v : 'off';
+  }
+  function updateNotifyButton() {
+    if (!('Notification' in window)) return;
+    notifyBtn.hidden = false;
+    const level = notifyLevel();
+    const blocked = Notification.permission === 'denied';
+    notifyBtn.dataset.level = level;
+    notifyBtn.classList.toggle('blocked', blocked);
+    notifyBtn.setAttribute('aria-label', `${LEVEL_TEXT[level][0]} (notifications; click to change)`);
+    notifyBtn.title = blocked
+      ? 'Notifications are blocked. Allow them for this page in the browser’s site settings (and for the browser in macOS System Settings → Notifications), then reload.'
+      : `${LEVEL_TEXT[level][0]}. Click to change.`;
+  }
+  let tipTimer = null;
+  function showTip(title, text) {
+    notifyTip.innerHTML = `<strong>${esc(title)}</strong>${esc(text)}`;
+    notifyTip.classList.add('show');
+    clearTimeout(tipTimer);
+    tipTimer = setTimeout(() => notifyTip.classList.remove('show'), 2000);
+  }
+  notifyBtn.addEventListener('click', async () => {
+    const from = notifyLevel();
+    const next = LEVELS[(LEVELS.indexOf(from) + 1) % LEVELS.length];
+    if (next !== 'off' && Notification.permission !== 'granted') await Notification.requestPermission();
+    if (next !== 'off' && Notification.permission !== 'granted') {
+      updateNotifyButton();
+      return showTip('Notifications blocked', 'Allow them for this page in the browser’s site settings, then reload.');
+    }
+    store.set('agent-overview-notify', next);
+    updateNotifyButton();
+    showTip(...LEVEL_TEXT[next]);
+    // A sample when switching on, so you can see notifications reach you.
+    if (from === 'off') new Notification('Notifications are on', { body: LEVEL_TEXT[next][1], tag: 'agent-overview-test' });
+  });
+  // Notifies when a session starts needing you, and when one goes from working to waiting (its turn finished).
+  function notifyChanges() {
+    const now = new Map();
+    for (const p of state.projects) for (const s of p.sessions) {
+      now.set(s.id, s.status);
+      const before = previousStatus.get(s.id);
+      const level = notifyLevel();
+      if (level === 'off' || before === s.status) continue;
+      const agent = AGENTS[s.agent] || s.agent;
+      let n = null;
+      if (s.status === 'needs-you') n = new Notification(`${p.name} needs you`, { body: `${agent} is waiting for your answer.`, tag: s.id });
+      else if (s.status === 'waiting' && before === 'working') {
+        // Shows the end of the agent's reply; one that ends with a question gets "asks you".
+        const msg = s.last_message || '';
+        const asks = /\?\s*$/.test(msg);
+        if (asks || level === 'all') n = new Notification(asks ? `${p.name} asks you` : `${p.name}: agent finished`, { body: msg || `${agent} is waiting for your next prompt.`, tag: s.id });
+      }
+      if (n) n.onclick = () => { window.focus(); focusSession(s.id); n.close(); };
+    }
+    previousStatus = now;
+  }
+
+  // ---------- Remote dashboard alerts ----------
+  // System notifications need https, so the dashboard on another device alerts on the page itself: a banner naming
+  // who needs you, a pulsing card, and (when switched on) a short chime when an agent starts needing you.
+  const alertOf = (s) => (s.status === 'needs-you' ? 'needs' : s.status === 'waiting' && s.asks ? 'asks' : '');
+  const alerting = (p) => p.sessions.some((s) => alertOf(s));
+  let alertPrev = null;  // session id -> alert at the last refresh (null before the first)
+  function remoteAlerts() {
+    if (!REMOTE) return;
+    const now = new Map();
+    let fresh = false;
+    const needs = [], asks = [];
+    for (const p of state.projects) {
+      const kinds = p.sessions.map(alertOf);
+      if (kinds.indexOf('needs') >= 0) needs.push(p.name); else if (kinds.indexOf('asks') >= 0) asks.push(p.name);
+      p.sessions.forEach((s, i) => {
+        now.set(s.id, kinds[i]);
+        if (kinds[i] && alertPrev && alertPrev.get(s.id) !== kinds[i]) fresh = true;
+      });
+    }
+    alertPrev = now;
+    const names = (list) => list.map((n) => `<strong>${esc(n)}</strong>`).join(list.length === 2 ? ' and ' : ', ');
+    const lines = [];
+    if (needs.length) lines.push(`${names(needs)} need${needs.length === 1 ? 's' : ''} you.`);
+    if (asks.length) lines.push(`${names(asks)} ask${asks.length === 1 ? 's' : ''} you a question.`);
+    const html = lines.length ? `<div class="alert">${lines.join(' ')}</div>` : '';
+    const el = document.getElementById('alert');
+    if (el.innerHTML !== html) el.innerHTML = html;
+    if (fresh) chime();
+  }
+
+  // Sound: browsers (above all on iPad and iPhone) play sound only after a tap on the page. The choice is remembered;
+  // after a reload one tap anywhere turns the sound back on.
+  const soundBtn = document.getElementById('sound');
+  const SPEAKER = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4V5z"/>';
+  let audio = null, unlocked = false;
+  const soundWanted = () => store.get('agent-dashboard-sound') === 'on';
+  function unlockAudio() {
+    const C = window.AudioContext || window.webkitAudioContext;
+    if (!C) return false;
+    try {
+      if (!audio) audio = new C();
+      if (audio.resume) audio.resume();
+      const src = audio.createBufferSource();  // a silent sound inside the tap unlocks audio on older iOS
+      src.buffer = audio.createBuffer(1, 1, 22050);
+      src.connect(audio.destination);
+      src.start(0);
+      unlocked = true;
+    } catch (e) { return false; }
+    return true;
+  }
+  function chime() {
+    if (!audio || !unlocked || !soundWanted()) return;
+    const t = audio.currentTime + 0.05;
+    [[880, 0], [660, 0.2]].forEach(([freq, at]) => {
+      const o = audio.createOscillator(), g = audio.createGain();
+      o.type = 'sine';
+      o.frequency.value = freq;
+      g.gain.setValueAtTime(0.0001, t + at);
+      g.gain.exponentialRampToValueAtTime(0.35, t + at + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + at + 0.45);
+      o.connect(g); g.connect(audio.destination);
+      o.start(t + at); o.stop(t + at + 0.5);
+    });
+  }
+  function renderSound() {
+    if (!REMOTE || !(window.AudioContext || window.webkitAudioContext)) return;
+    soundBtn.hidden = false;
+    const on = soundWanted(), locked = on && !unlocked;
+    soundBtn.className = 'sound' + (locked ? ' locked' : on ? ' on' : '');
+    soundBtn.innerHTML = SPEAKER + (on ? '<path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a10 10 0 0 1 0 14"/>' : '<path d="m22 9-6 6"/><path d="m16 9 6 6"/>') + '</svg>'
+      + (locked ? '<span>Tap for sound</span>' : '');
+    soundBtn.title = locked ? 'Tap to turn the alert sound back on' : on ? 'Alert sound on (tap to turn off)' : 'Alert sound off (tap to turn on)';
+    soundBtn.setAttribute('aria-label', soundBtn.title);
+  }
+  soundBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (soundWanted() && unlocked) store.set('agent-dashboard-sound', 'off');
+    else { store.set('agent-dashboard-sound', 'on'); if (unlockAudio()) chime(); }  // a test chime
+    renderSound();
+  });
+  // iOS sends taps on plain parts of the page as touchend, not click. The sound button handles its own taps.
+  const resumeSound = (e) => { if (!soundBtn.contains(e.target) && soundWanted() && !unlocked && unlockAudio()) renderSound(); };
+  if (REMOTE) { document.addEventListener('touchend', resumeSound); document.addEventListener('click', resumeSound); }
+  renderSound();
+
+  // ---------- Actions ----------
+  async function post(url, body) {
+    const r = await fetch(url, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    let data = {};
+    try { data = await r.json(); } catch (e) {}
+    return { ok: r.ok, status: r.status, data };
+  }
+  async function focusSession(id) {
+    try {
+      const r = await post('/api/focus', { session: id });
+      messages[id] = r.ok ? (r.data.note || '') : (r.data.error || `Couldn’t bring it forward (${r.status})`);
+    } catch (e) { messages[id] = 'The helper is not running'; }
+    if (!messages[id]) delete messages[id];
+    render();
+    setTimeout(() => { delete messages[id]; render(); }, 6000);
+  }
+  const starting = {};  // project id -> until when its Start button shows "Starting…"
+  const START_MS = 30000;
+  async function openFolder(pid) {
+    let error = '';
+    try {
+      const r = await post('/api/open-folder', { project: pid });
+      if (!r.ok) error = r.data.error || `Couldn’t open it (${r.status})`;
+    } catch (e) { error = 'The helper is not running'; }
+    if (!error) return;
+    messages['f:' + pid] = error;
+    render();
+    setTimeout(() => { delete messages['f:' + pid]; render(); }, 8000);
+  }
+  async function startAgent(pid, agent) {
+    if (starting[pid] > Date.now()) return;
+    starting[pid] = Date.now() + START_MS;
+    delete messages['p:' + pid];
+    render();
+    let error = '';
+    try {
+      const r = await post('/api/start', { project: pid, agent });
+      if (!r.ok) error = r.data.error || `Couldn’t start it (${r.status})`;
+    } catch (e) { error = 'The helper is not running'; }
+    if (error) {
+      delete starting[pid];
+      messages['p:' + pid] = error;
+      setTimeout(() => { delete messages['p:' + pid]; render(); }, 8000);
+    } else {
+      setTimeout(() => { delete starting[pid]; render(); }, START_MS);
+    }
+    render();
+    poll();
+  }
+  document.addEventListener('click', async (e) => {
+    // Plans opens a new tab. Safari's pop-up blocker can stop that without a word (a right-click still works), so
+    // the page opens the tab itself and, when the browser refuses, opens the plans in this tab instead.
+    const nt = e.target.closest('a[data-newtab]');
+    if (nt && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+      e.preventDefault();
+      const w = window.open(nt.href, '_blank');
+      if (w) { try { w.opener = null; } catch (err) {} } else location.href = nt.href;
+      return;
+    }
+    const st = e.target.closest('[data-start]');
+    if (st) return startAgent(st.dataset.start, st.dataset.agent);
+    const fo = e.target.closest('[data-folder]');
+    if (fo) return openFolder(fo.dataset.folder);
+    const f = e.target.closest('[data-focus]');
+    if (f) return focusSession(f.dataset.focus);
+    const dm = e.target.closest('[data-dismiss]');
+    if (dm) { delete uploads[dm.dataset.dismiss]; return render(); }
+    const pl = e.target.closest('[data-plan]');
+    if (pl) return openPlan(pl.dataset.plan);
+    const g = e.target.closest('[data-forget]');
+    if (g) { await post('/api/forget', { project: g.dataset.forget }).catch(() => {}); return poll(); }
+    const b = e.target.closest('.seg button[data-view]');
+    if (b) { view = b.dataset.view; store.set('agent-overview-view', view); render(); }
+  });
+
+  // ---------- Update banner ----------
+  // A newer Agentcrowsnest on GitHub (found by the background check, ../hooks/update_check.py): what's new and an
+  // Update button. Nothing updates without the click. "Later" hides it until there are more changes.
+  let updateRun = null;  // null | 'running' | the answer of POST /api/update
+  let updateKey = '';
+  function renderUpdate() {
+    const el = document.getElementById('update');
+    const u = updateInfo();
+    const dismissKey = u && u.status === 'available' ? `${u.head}+${u.behind}` : '';
+    const key = JSON.stringify([updateRun, u && u.status === 'available' ? dismissKey : null, store.get('agent-overview-update-later')]);
+    if (key === updateKey) return;
+    updateKey = key;
+    const close = '<button type="button" class="forget" data-update-close title="Close" aria-label="Close">×</button>';
+    const list = (commits, more) => commits && commits.length
+      ? `<details><summary>What’s new</summary><ul>${commits.map((c) => `<li>${esc(c)}</li>`).join('')}${more > 0 ? `<li>and ${more} more</li>` : ''}</ul></details>` : '';
+    if (updateRun && updateRun !== 'running') {
+      const r = updateRun;
+      if (r.updated) {
+        const inst = r.installer;
+        const hooks = !inst ? '' : inst.ok
+          ? '<p>The installer ran because this update changes it: restart running Claude Code sessions, and in Codex type <code>/hooks</code> once to trust new hooks.</p>'
+          : `<p><strong>The installer failed.</strong> Run <code>./install.sh</code> in the folder you installed Agentcrowsnest from.</p><details><summary>Installer output</summary><pre>${esc(inst.output || '')}</pre></details>`;
+        el.innerHTML = `<div class="upd ${inst && !inst.ok ? 'fail' : 'ok'}"><div class="text"><strong>Agentcrowsnest is updated</strong> (${pick(r.changes, r.behind)} change${(pick(r.changes, r.behind)) === 1 ? '' : 's'}, now ${r.version ? `version ${esc(r.version)}` : `at ${esc(r.to)}`}).<p>It applies from your next agent session.</p>${hooks}</div><div class="acts">${close}</div></div>`;
+      } else {
+        el.innerHTML = `<div class="upd fail"><div class="text"><strong>Couldn’t update Agentcrowsnest.</strong><p>${esc((r.reason || r.error || 'Unknown error').replace(/^./, (c) => c.toUpperCase()))}${r.status === 'skipped' ? '. Update it yourself with <code>git pull</code> in its folder.' : ''}</p></div><div class="acts">${close}</div></div>`;
+      }
+      return;
+    }
+    if (!u || u.status !== 'available' || (store.get('agent-overview-update-later') === dismissKey && updateRun !== 'running')) { el.innerHTML = ''; return; }
+    const busy = updateRun === 'running';
+    el.innerHTML = `<div class="upd"><div class="text"><strong>A newer Agentcrowsnest${u.new_version && u.new_version !== u.version ? ` (version ${esc(u.new_version)})` : ''} is available</strong> (${pick(u.changes, u.behind)} change${(pick(u.changes, u.behind)) === 1 ? '' : 's'}).${list(u.commits, (pick(u.changes, u.behind)) - (u.commits || []).length)}</div>
+      <div class="acts"><button type="button" class="btn" data-update-later${busy ? ' disabled' : ''}>Later</button><button type="button" class="btn update" data-update${busy ? ' disabled' : ''}>${busy ? 'Updating…' : 'Update'}</button></div></div>`;
+  }
+  document.getElementById('update').addEventListener('click', async (e) => {
+    if (e.target.closest('[data-update-close]')) { updateRun = null; return renderUpdate(); }
+    if (e.target.closest('[data-update-later]')) {
+      const u = state.update;
+      store.set('agent-overview-update-later', `${u.head}+${u.behind}`);
+      return renderUpdate();
+    }
+    if (e.target.closest('[data-update]')) runUpdate();
+  });
+  // The Update button (banner or Settings): fast-forwards this Agentcrowsnest clone.
+  async function runUpdate() {
+    if (updateRun === 'running') return;
+    updateRun = 'running';
+    renderUpdate(); renderSettings();
+    try {
+      const r = await post('/api/update', {});
+      updateRun = r.data && typeof r.data === 'object' ? r.data : { updated: false, reason: `Error ${r.status}` };
+    } catch (err) {
+      updateRun = { updated: false, reason: 'The helper didn’t answer.' };
+    }
+    renderUpdate(); renderSettings();
+    if (updateRun.updated) poll();  // the new version and commit
+  }
+
+  // ---------- Settings (gear) ----------
+  // The installed Agentcrowsnest version, Check for updates (POST /api/update-check: checks right away instead of
+  // waiting for the background check) and Update.
+  const settingsBtn = document.getElementById('settings-btn');
+  const settingsDlg = document.getElementById('settings-dialog');
+  let tipsReset = false;  // "Show tips again" was just clicked
+  // Remote dashboard (see ../overview/remote.py): a view-only copy of this page for other devices, behind a PIN.
+  let remoteBusy = false, remoteInfoOpen = false, remoteConfirm = false, remoteMsg = '';
+  let remoteSeq = 0;  // raised by every switch / New PIN, so an older refresh can't undo the answer
+  function remoteSection(r) {
+    const on = !!r.enabled;
+    const info = remoteInfoOpen ? `<div class="rd-info" id="rd-info">
+        <p>Other devices on your network (an iPad, another computer) can open a <strong>view-only</strong> copy of this overview after entering the PIN once. They see project names, what the agents are doing and the plans. They don’t see folder paths or what the agents wrote, and they have no buttons that act on this computer.</p>
+        <p><strong>The connection is plain http, not encrypted.</strong> Someone else on the same Wi-Fi could read the PIN and the dashboard. Fine at home or on a network you trust; don’t switch it on in a café, hotel or other public Wi-Fi.</p>
+        <p>macOS may ask whether Python may accept incoming network connections: allow it. The dashboard works while this computer is awake.</p>
+      </div>` : '';
+    let body = '';
+    if (on && r.running) {
+      const url = r.urls && r.urls[0];
+      const devices = r.devices || [];
+      const devText = devices.length
+        ? `Signed in: ${devices.map((d) => esc(d.device || 'Device')).join(', ')}.`
+        : 'No device signed in yet.';
+      body = `<div class="rd-grid">
+          ${url ? `<div class="rd-qr"><img src="/api/remote-qr?u=${encodeURIComponent(url)}" alt="QR code for ${esc(url)}"></div>` : ''}
+          <div class="rd-main">
+            <div class="k">On the other device, open</div>
+            ${url ? `<div class="rd-url">${esc(url)}</div>${r.urls[1] ? `<div class="rd-alt">or ${esc(r.urls[1])}</div>` : ''}` : '<div>This computer has no network address right now.</div>'}
+            <div class="k">PIN</div>
+            <div class="rd-pin">${esc(r.pin || '')}</div>
+            <div class="rd-dev">${devText}</div>
+          </div>
+        </div>
+        ${r.locked ? `<div class="upd-state fail"><strong>Locked after ${r.max_wrong} wrong PINs.</strong><p>Someone may have tried to guess it. Make a new PIN to sign in again.</p></div>` : ''}
+        <div class="set-acts">${remoteConfirm
+          ? `<span class="set-hint">Make a new PIN and sign out all devices?</span><button type="button" class="btn" data-remote-newpin data-focus-key="newpin2">New PIN</button><button type="button" class="btn" data-remote-cancel data-focus-key="cancel">Cancel</button>`
+          : `<button type="button" class="btn" data-remote-pin data-focus-key="newpin">New PIN</button><span class="set-hint">Signs out all devices.</span>`}</div>`;
+    } else if (on && r.error) {
+      body = `<div class="upd-state fail"><strong>The dashboard couldn’t start.</strong><p>${esc(r.error)}</p></div>`;
+    }
+    return `<section class="set-sec" aria-labelledby="set-remote">
+        <h4 id="set-remote">Remote dashboard</h4>
+        <div class="set-switch"><span class="lbl" id="rd-label">Show a view-only dashboard on other devices</span>
+          <button type="button" class="info-btn" data-remote-info data-focus-key="rinfo" aria-expanded="${remoteInfoOpen}" aria-label="About the remote dashboard and its risks" title="About the remote dashboard">i</button>
+          <button type="button" class="switch" role="switch" aria-checked="${on}" aria-labelledby="rd-label" data-remote-switch data-focus-key="rswitch"${remoteBusy ? ' disabled' : ''}><span></span></button></div>
+        ${info}${body}${remoteMsg ? `<p class="msg">${esc(remoteMsg)}</p>` : ''}
+      </section>`;
+  }
+  async function remoteCall(body) {
+    remoteBusy = true; remoteMsg = ''; renderSettings();
+    try {
+      const r = await post('/api/remote', body);
+      remoteSeq += 1;
+      if (r.data && 'enabled' in r.data) { if (state) state.remote = r.data; }
+      else remoteMsg = r.data.error || `Didn’t work (error ${r.status}).`;
+    } catch (err) { remoteMsg = 'The helper didn’t answer.'; }
+    remoteBusy = false; renderSettings();
+  }
+  function switchRemote() {
+    const on = !!(state && state.remote && state.remote.enabled);
+    remoteConfirm = false;
+    if (!on && !remoteInfoOpen) remoteInfoOpen = true;  // the risks, the first time it's switched on here
+    return remoteCall({ enabled: !on });
+  }
+  function newPin() { remoteConfirm = false; return remoteCall({ new_pin: true }); }
+  let checkRun = null;  // null | 'running' | { error } (the check itself didn't run)
+  let settingsKey = '';
+  // The last check's result, unless Agentcrowsnest changed since (e.g. git pull by hand): then it's out of date.
+  function updateInfo() {
+    const u = state && state.update;
+    const commit = state && state.installed && state.installed.commit;
+    if (u && u.head && commit && !u.head.startsWith(commit) && !commit.startsWith(u.head)) return Object.assign({}, u, { status: 'stale' });
+    return u;
+  }
+  const cap = (t) => String(t || '').replace(/^./, (c) => c.toUpperCase());
+  function updateBox() {
+    const u = updateInfo();
+    const plural = (n) => `${n} change${n === 1 ? '' : 's'}`;
+    if (updateRun && updateRun !== 'running') {
+      const r = updateRun;
+      if (!r.updated) return ['fail', `<strong>Couldn’t update.</strong><p>${esc(cap(r.reason || r.error || 'Unknown error'))}${r.status === 'skipped' ? '. Update it yourself with <code>git pull</code> in its folder.' : ''}</p>`];
+      const inst = r.installer;
+      return [inst && !inst.ok ? 'fail' : 'ok', `<strong>Updated${r.version ? ` to version ${esc(r.version)}` : ''}</strong> (${plural(pick(r.changes, r.behind))}).<p>It applies from your next agent session.</p>${
+        !inst ? '' : inst.ok ? '<p>The installer ran: restart running Claude Code sessions, and in Codex type <code>/hooks</code> once to trust new hooks.</p>'
+          : '<p><strong>The installer failed.</strong> Run <code>./install.sh</code> in the folder you installed Agentcrowsnest from.</p>'}`];
+    }
+    if (!u) return ['', '<strong>Not checked yet.</strong>'];
+    const when = u.checked ? `<div class="when">Checked <span data-since="${esc(u.checked)}" data-ago>${esc(agoLabel(u.checked))}</span></div>` : '';
+    if (u.status === 'available') {
+      const n = pick(u.changes, u.behind);
+      const more = n - (u.commits || []).length;
+      const list = u.commits && u.commits.length ? `<details><summary>What’s new</summary><ul>${u.commits.map((c) => `<li>${esc(c)}</li>`).join('')}${more > 0 ? `<li>and ${more} more</li>` : ''}</ul></details>` : '';
+      return ['available', `<strong>${u.new_version && u.new_version !== u.version ? `Version ${esc(u.new_version)} is available` : 'An update is available'}</strong> (${plural(n)}).${list}${when}`];
+    }
+    if (u.status === 'up-to-date') return ['ok', `<strong>Up to date.</strong>${when}`];
+    if (u.status === 'stale') return ['', `<strong>Agentcrowsnest changed since the last check.</strong><p>Check again to see whether there is a newer version.</p>${when}`];
+    if (u.status === 'skipped') return ['', `<strong>Not checked:</strong> ${esc(u.reason || '')}.<p>The check leaves a clone alone that is on another branch or has local changes or commits, for example while you work on Agentcrowsnest itself.</p>${when}`];
+    return ['fail', `<strong>Couldn’t check for updates.</strong><p>${esc(cap(u.reason || 'Unknown error'))}.</p>${when}`];
+  }
+  function renderSettings() {
+    const u = updateInfo();
+    const waiting = !!(u && u.status === 'available') && !(updateRun && updateRun.updated);
+    settingsBtn.classList.toggle('has-update', waiting);
+    settingsBtn.title = waiting ? 'Settings (an update is available)' : 'Settings';
+    settingsBtn.setAttribute('aria-label', settingsBtn.title);
+    const inst = (state && state.installed) || {};
+    const footVersion = document.getElementById('foot-version');
+    const footText = inst.version ? ' ' + inst.version : '';
+    if (footVersion.textContent !== footText) footVersion.textContent = footText;
+    if (!settingsDlg.open) return;
+    const tipsHidden = hiddenTips().filter((id) => TIPS.some((t) => t.id === id)).length;
+    const rem = (state && state.remote) || {};
+    const key = JSON.stringify([u, inst, checkRun, updateRun, tipsOff(), tipsHidden, tipsReset, rem, remoteBusy, remoteInfoOpen, remoteConfirm, remoteMsg, THEME.get()]);
+    if (key === settingsKey) return;
+    settingsKey = key;
+    const focused = document.activeElement && settingsDlg.contains(document.activeElement) ? document.activeElement.dataset.focusKey : null;
+    const [cls, html] = updateBox();
+    const checking = checkRun === 'running', updating = updateRun === 'running';
+    const canUpdate = waiting && !(updateRun && updateRun !== 'running');
+    settingsDlg.querySelector('.dlg').innerHTML = `
+      <div class="dlg-head"><div><h3 id="settings-title">Settings</h3></div>
+        <button type="button" class="close" data-close data-focus-key="close" aria-label="Close">×</button></div>
+      ${REMOTE ? themeSection() : `<section class="set-sec" aria-labelledby="set-cs">
+        <h4 id="set-cs">Agentcrowsnest</h4>
+        <div class="set-row"><span class="k">Version</span><span class="v">${inst.version ? esc(inst.version) : 'unknown'}</span></div>
+        <div class="set-row"><span class="k">Commit</span><span class="v">${inst.commit ? `<code>${esc(inst.commit)}</code>` : 'unknown'}</span></div>
+        <div class="upd-state ${cls}" aria-live="polite">${html}</div>
+        <div class="set-acts">
+          <button type="button" class="btn" data-check data-focus-key="check"${checking || updating ? ' disabled' : ''}>${checking ? 'Checking…' : 'Check for updates'}</button>
+          ${canUpdate || updating ? `<button type="button" class="btn update" data-settings-update data-focus-key="update"${updating || checking ? ' disabled' : ''}>${updating ? 'Updating…' : 'Update'}</button>` : ''}
+          ${checkRun && checkRun.error ? `<span class="msg">${esc(checkRun.error)}</span>` : ''}
+        </div>
+      </section>
+      ${themeSection()}
+      ${remoteSection(rem)}
+      <section class="set-sec" aria-labelledby="set-tips">
+        <h4 id="set-tips">Tips</h4>
+        <p class="set-text">${tipsOff() ? 'Tips are off in this browser.'
+          : tipsHidden ? `A tip shows when the overview opens. ${tipsHidden} of ${TIPS.length} tips are hidden in this browser.`
+          : tipsReset ? 'Tips will show again.' : 'A tip shows when the overview opens.'}</p>
+        ${tipsOff() || tipsHidden ? '<div class="set-acts"><button type="button" class="btn" data-tips-reset data-focus-key="tips">Show tips again</button></div>' : ''}
+      </section>
+      <section class="set-sec" aria-labelledby="set-discuss">
+        <h4 id="set-discuss">Discuss</h4>
+        <p class="set-text">${store.get(DISCUSS_QUIET) === '1'
+          ? '<strong>Discuss</strong> on the plan page goes straight to the agent’s terminal when one agent runs in the project (“Don’t show this again” is on in this browser).'
+          : '<strong>Discuss</strong> on the plan page shows a small panel first, where you pick the agent.'}</p>
+        ${store.get(DISCUSS_QUIET) === '1' ? '<div class="set-acts"><button type="button" class="btn" data-discuss-reset data-focus-key="discuss">Show the Discuss panel again</button></div>' : ''}
+      </section>`}`;
+    const again = focused && settingsDlg.querySelector(`[data-focus-key="${focused}"]:not([disabled])`);
+    if (again) again.focus();
+  }
+  // Appearance: Automatic (the system's light or dark), Light or Dark, kept in this browser. The script at the top of
+  // the page applies it (window.agentcrowsnestTheme); the plan page and the PIN page read the same choice.
+  const THEME = window.agentcrowsnestTheme || { get: () => 'auto', set: () => {} };
+  const THEMES = [['auto', 'Automatic'], ['light', 'Light'], ['dark', 'Dark']];
+  // Browsers that can't tell the system's setting (Safari before 12.1) say "not all" for the query: Automatic is light there.
+  const systemTheme = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').media !== 'not all';
+  function themeSection() {
+    const c = THEME.get();
+    return `<section class="set-sec" aria-labelledby="set-theme">
+        <h4 id="set-theme">Appearance</h4>
+        <div class="set-acts"><div class="seg" role="group" aria-labelledby="set-theme">${THEMES.map(([v, label]) =>
+          `<button type="button" data-theme-choice="${v}" data-focus-key="theme-${v}" aria-pressed="${c === v}">${label}</button>`).join('')}</div></div>
+        <p class="set-text">${systemTheme ? 'Automatic follows this device’s light or dark setting.' : 'This browser can’t tell the device’s setting, so Automatic is light.'} Remembered in this browser${REMOTE ? '' : ', for the overview and the plan pages'}.</p>
+      </section>`;
+  }
+  async function checkNow() {
+    if (checkRun === 'running' || updateRun === 'running') return;
+    checkRun = 'running';
+    if (updateRun) updateRun = null;  // a new check replaces the result of the last update
+    renderSettings(); renderUpdate();
+    try {
+      const r = await post('/api/update-check', {});
+      if (r.data && r.data.update) {
+        if (state) { state.update = r.data.update; if (r.data.installed) state.installed = r.data.installed; }
+        checkRun = null;
+      } else checkRun = { error: r.data.error || `Couldn’t check (error ${r.status}).` };
+    } catch (err) {
+      checkRun = { error: 'The helper didn’t answer.' };
+    }
+    renderSettings(); renderUpdate();
+  }
+  // The plan page's "Don't show this again" for its Discuss panel (same origin, so the same browser storage).
+  const DISCUSS_QUIET = 'agent-discuss-quiet';
+  function resetDiscuss() {
+    try { localStorage.removeItem(DISCUSS_QUIET); } catch (e) {}
+    settingsKey = '';
+    renderSettings();
+    const next = settingsDlg.querySelector('[data-check]');
+    if (next) next.focus();
+  }
+
+  // Show tips again: forget hidden tips and "Don't show tips", and show a tip right away.
+  function resetTips() {
+    try { localStorage.removeItem(TIP_KEYS.off); localStorage.removeItem(TIP_KEYS.hidden); } catch (e) {}
+    tipsReset = true;
+    tipNote = '';
+    clearTimeout(tipNoteTimer);
+    if (!tip) { tip = pickTip(); if (tip) store.set(TIP_KEYS.last, tip.id); }
+    renderTip(); renderSettings();
+    const next = settingsDlg.querySelector('[data-check]');
+    if (next) next.focus();  // the button is gone now: keep the focus in the dialog
+  }
+  settingsBtn.addEventListener('click', () => {
+    settingsKey = '';
+    tipsReset = false;
+    if (!settingsDlg.open) settingsDlg.showModal();
+    renderSettings();
+  });
+  settingsDlg.addEventListener('click', (e) => {
+    if (e.target === settingsDlg || e.target.closest('[data-close]')) return settingsDlg.close();
+    const th = e.target.closest('[data-theme-choice]');
+    if (th) { THEME.set(th.dataset.themeChoice); return renderSettings(); }
+    if (e.target.closest('[data-check]')) return checkNow();
+    if (e.target.closest('[data-settings-update]')) return runUpdate();
+    if (e.target.closest('[data-tips-reset]')) return resetTips();
+    if (e.target.closest('[data-discuss-reset]')) return resetDiscuss();
+    if (e.target.closest('[data-remote-info]')) { remoteInfoOpen = !remoteInfoOpen; return renderSettings(); }
+    if (e.target.closest('[data-remote-switch]')) return switchRemote();
+    if (e.target.closest('[data-remote-pin]')) { remoteConfirm = true; return renderSettings(); }
+    if (e.target.closest('[data-remote-cancel]')) { remoteConfirm = false; return renderSettings(); }
+    if (e.target.closest('[data-remote-newpin]')) return newPin();
+  });
+
+  // ---------- Tips ----------
+  // One random tip (from TIPS) when the page opens, never the same as last time. The choices are remembered in this
+  // browser: tips hidden one by one (by id), or all tips off. Settings can bring them back.
+  const TIP_KEYS = { off: 'agent-overview-tips-off', hidden: 'agent-overview-tips-hidden', last: 'agent-overview-tip-last' };
+  const tipsOff = () => store.get(TIP_KEYS.off) === '1';
+  function hiddenTips() {
+    try { const v = JSON.parse(store.get(TIP_KEYS.hidden) || '[]'); return Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []; } catch (e) { return []; }
+  }
+  const tipHtml = (text) => esc(text).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
+  function pickTip() {
+    if (tipsOff()) return null;
+    const hidden = new Set(hiddenTips());
+    const open = TIPS.filter((t) => !hidden.has(t.id));
+    const fresh = open.length > 1 ? open.filter((t) => t.id !== store.get(TIP_KEYS.last)) : open;
+    return fresh.length ? fresh[Math.floor(Math.random() * fresh.length)] : null;
+  }
+  let tip = pickTip();     // the tip shown on this page
+  let tipNote = '';        // short confirmation after a choice
+  let tipNoteTimer = null;
+  if (tip) store.set(TIP_KEYS.last, tip.id);
+  const BULB = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M15.09 14c.18-.98.65-1.74 1.41-2.5A4.65 4.65 0 0 0 18 8 6 6 0 0 0 6 8c0 1 .23 2.23 1.5 3.5A4.61 4.61 0 0 1 8.91 14"/></svg>';
+  function renderTip() {
+    const el = document.getElementById('tip');
+    if (tipNote) { el.innerHTML = `<div class="tip done" role="status"><span class="tip-text">${BULB}<span>${esc(tipNote)}</span></span></div>`; return; }
+    if (!tip || REMOTE) { el.innerHTML = ''; return; }
+    el.innerHTML = `<aside class="tip" aria-label="Tip">
+      <span class="tip-text">${BULB}<span><strong class="lead">Tip:</strong> ${tipHtml(tip.text)}</span></span>
+      <span class="tip-acts">
+        <button type="button" class="linkbtn next" data-tip="next" title="Show another tip">Next tip</button>
+        <button type="button" class="linkbtn" data-tip="hide">Don’t show this tip again</button>
+        <button type="button" class="linkbtn" data-tip="off">Don’t show tips</button>
+      </span>
+      <button type="button" class="forget tip-close" data-tip="close" title="Close" aria-label="Close tip">×</button></aside>`;
+  }
+  // Next tip: another tip at random, not hidden, none twice until all have been shown on this page.
+  const tipsSeen = new Set();
+  function nextTip() {
+    const hidden = new Set(hiddenTips());
+    tipsSeen.add(tip.id);
+    let open = TIPS.filter((t) => !hidden.has(t.id) && t.id !== tip.id);
+    if (!open.length) return tip;  // the only tip left
+    let fresh = open.filter((t) => !tipsSeen.has(t.id));
+    if (!fresh.length) { tipsSeen.clear(); tipsSeen.add(tip.id); fresh = open; }
+    return fresh[Math.floor(Math.random() * fresh.length)];
+  }
+  function tipDone(note) {
+    tip = null;
+    tipNote = note;
+    renderTip();
+    clearTimeout(tipNoteTimer);
+    tipNoteTimer = setTimeout(() => { tipNote = ''; renderTip(); }, 5000);
+  }
+  document.getElementById('tip').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-tip]');
+    if (!b || !tip) return;
+    if (b.dataset.tip === 'close') { tip = null; return renderTip(); }
+    if (b.dataset.tip === 'next') {
+      tip = nextTip();
+      store.set(TIP_KEYS.last, tip.id);
+      renderTip();
+      const again = document.querySelector('#tip [data-tip="next"]');
+      if (again) again.focus();  // keep the focus for the next click or Enter
+      return;
+    }
+    if (b.dataset.tip === 'hide') {
+      store.set(TIP_KEYS.hidden, JSON.stringify([...new Set([...hiddenTips(), tip.id])]));
+      return tipDone('This tip won’t show again. Settings (the gear) can bring hidden tips back.');
+    }
+    if (b.dataset.tip === 'off') {
+      store.set(TIP_KEYS.off, '1');
+      return tipDone('Tips are off. Turn them back on in Settings (the gear).');
+    }
+  });
+
+  // ---------- Polling ----------
+  let timer = null;
+  async function poll() {
+    clearTimeout(timer);
+    try {
+      const seq = remoteSeq;
+      const r = await fetch('/api/state', { cache: 'no-store', credentials: 'same-origin' });  // old Safari sends no cookie without it
+      if (r.status === 401) {  // remote dashboard: signed out (new PIN) -> PIN page, but never in a reload loop
+        const last = +store.get('agent-overview-401') || 0;
+        if (Date.now() - last > 15000) { store.set('agent-overview-401', String(Date.now())); location.reload(); return; }
+        document.getElementById('banner').innerHTML = '<div class="banner"><strong>This device is signed out.</strong> Open the dashboard’s address again to enter the PIN.</div>';
+        return;
+      }
+      if (!r.ok) throw new Error(r.status);
+      const before = state;
+      state = await r.json();
+      if (before && seq !== remoteSeq) state.remote = before.remote;  // left before a switch / New PIN finished
+      // An answer that left before a Check for updates finished can carry the older result: keep the newer one.
+      if (before && before.update && state.update && String(before.update.checked || '') > String(state.update.checked || '')) {
+        state.update = before.update;
+        if (before.installed) state.installed = before.installed;
+      }
+      for (const p of state.projects) if (p.sessions.length) delete starting[p.id];  // the started agent showed up
+      clockSkew = Date.parse(state.now) - Date.now();
+      document.getElementById('banner').innerHTML = '';
+      for (const p of state.projects) if (p.plans && (!plans[p.id] || plans[p.id].modified !== p.plans.modified) && !loading.has(p.id)) loadPlans(p);
+      if (dialogProject && CAN_DISCUSS && plans[dialogProject] && plans[dialogProject].data && plans[dialogProject].data.discuss) dialogPlans();  // follow the waiting note
+      render();
+      renderDialog();
+      renderUpdate();
+      renderSettings();
+      remoteAlerts();
+      notifyChanges();
+    } catch (e) {
+      if (REMOTE) document.getElementById('banner').innerHTML = '<div class="banner"><strong>The computer isn’t answering.</strong> It may be asleep, or the remote dashboard was switched off in its Settings. This page keeps trying.</div>';
+      else document.getElementById('banner').innerHTML = '<div class="banner"><strong>The helper isn’t running.</strong> It starts with your next Claude Code session. To start it now: <code>~/.local/bin/agentcrowsnest open</code></div>';
+    }
+    timer = setTimeout(poll, POLL_MS);
+  }
+  setInterval(tick, 1000);
+  updateNotifyButton();
+  renderTip();
+  poll();
+})();
+</script>
+</body>
+</html>
