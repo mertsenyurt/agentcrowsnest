@@ -664,6 +664,30 @@ class Store:
             self._touch(project["id"], row["id"])
         return self.plan(project, row["slug"])
 
+    def move_step(self, project, ref, number, after):
+        """Move step `number` (1-based) to come after step `after` (1-based); after=0 means first.
+        Only todo steps can be moved."""
+        with self._write():
+            row = self._plan_row(project, ref)
+            step = self._step_row(row, number)
+            if step["status"] != "todo":
+                raise PlanError("only todo steps can be reordered")
+            plan_id = row["id"]
+            pos = step["position"]
+            self.conn.execute("UPDATE steps SET position = position - 1 WHERE plan_id = ? AND position > ?",
+                              (plan_id, pos))
+            if after == 0:
+                self.conn.execute("UPDATE steps SET position = position + 1 WHERE plan_id = ?", (plan_id,))
+                new_pos = 1
+            else:
+                target_pos = after if after < pos else after - 1
+                self.conn.execute("UPDATE steps SET position = position + 1 WHERE plan_id = ? AND position > ?",
+                                  (plan_id, target_pos))
+                new_pos = target_pos + 1
+            self.conn.execute("UPDATE steps SET position = ? WHERE id = ?", (new_pos, step["id"]))
+            self._touch(project["id"], row["id"])
+        return self.plan(project, row["slug"])
+
     def _plan_follows_step(self, project, row, force=False):
         if row["status"] == "current":
             return

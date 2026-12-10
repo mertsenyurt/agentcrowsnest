@@ -92,6 +92,17 @@
   .plans li.dragging > button[data-id] { background: var(--card); border-color: var(--accent); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18); }
   .plans li.dragging button.grip { cursor: grabbing; opacity: 1; color: var(--accent); }
   body.dragging-plan { cursor: grabbing; -webkit-user-select: none; user-select: none; }
+  /* Step drag (todo steps only, same grip icon) */
+  .steps.movable li.todo { padding-right: 36px; }
+  .steps button.grip { position: absolute; top: 0; right: 0; width: 28px; height: 28px; padding: 0; display: grid;
+    grid-template-columns: none; place-items: center; border-radius: 8px; color: var(--muted); cursor: grab; touch-action: none; opacity: 0; }
+  .steps button.grip svg { width: 14px; height: 14px; fill: currentColor; }
+  .steps li:hover button.grip, .steps button.grip:focus-visible { opacity: 0.6; }
+  .steps button.grip:hover, .steps li.dragging button.grip { opacity: 1; color: var(--text); cursor: grabbing; }
+  .steps li.dragging { z-index: 2; }
+  .steps li.dragging > div { background: var(--card); border-radius: 8px; padding: 4px 6px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14); }
+  .steps li.dragging::before { display: none; }
+  body.dragging-step { cursor: grabbing; -webkit-user-select: none; user-select: none; }
   .group { margin: 12px 0 4px; font-size: 0.75rem; color: var(--muted); }
   .group:first-child { margin-top: 0; }
 
@@ -525,10 +536,12 @@
     } else {
       const done = p.steps.filter((s) => s.status === 'done').length;
       const pct = Math.round((done / p.steps.length) * 100);
+      const todoCount = p.steps.filter((s) => s.status === 'todo').length;
+      const stepsMovable = SOURCE && todoCount > 1;
       body =
         `<div class="meter" role="img" aria-label="${done} of ${p.steps.length} steps done"><div class="bar"><div class="fill" style="width:${pct}%"></div></div><div class="label">${done} of ${p.steps.length} steps done</div></div>` +
-        `<ol class="steps">${p.steps
-          .map((s, i) => `<li class="${esc(s.status)}" data-entry="${esc(p.id)}/${esc(s.number || i + 1)}">${icon(s.status)}<div><span class="num">${i + 1}.</span> <span class="step-title">${esc(s.title)}</span>${s.status === 'current' ? '<span class="here">We are here</span>' : ''}${idChip(`${p.id}/${s.number || i + 1}`)}${SOURCE ? discussButton(stepTarget(p, s.number || i + 1, s), 'Discuss') : ''}${panelFor(`step:${p.id}:${s.number || i + 1}`)}${s.detail ? `<div class="detail-text">${esc(s.detail)}</div>` : ''}${s.note ? `<div class="note">${esc(s.note)}</div>` : ''}${s.refs && s.refs.length ? `<div class="refs">${refsHtml(s.refs)}</div>` : ''}</div></li>`)
+        `<ol class="steps${stepsMovable ? ' movable' : ''}">${p.steps
+          .map((s, i) => { const n = s.number || i + 1; return `<li class="${esc(s.status)}" data-entry="${esc(p.id)}/${esc(n)}">${icon(s.status)}<div><span class="num">${i + 1}.</span> <span class="step-title">${esc(s.title)}</span>${s.status === 'current' ? '<span class="here">We are here</span>' : ''}${idChip(`${p.id}/${n}`)}${SOURCE ? discussButton(stepTarget(p, n, s), 'Discuss') : ''}${panelFor(`step:${p.id}:${n}`)}${s.detail ? `<div class="detail-text">${esc(s.detail)}</div>` : ''}${s.note ? `<div class="note">${esc(s.note)}</div>` : ''}${s.refs && s.refs.length ? `<div class="refs">${refsHtml(s.refs)}</div>` : ''}</div>${stepsMovable && s.status === 'todo' ? `<button type="button" class="grip" data-step-grip="${esc(p.id + '/' + n)}" title="Drag to reorder" aria-label="Move step ${n}: drag it, or use the up and down arrow keys">${GRIP}</button>` : ''}</li>`; })
           .join('')}</ol>`;
     }
     el.innerHTML = pendingBar() +
@@ -547,7 +560,7 @@
 
   let shownKey = '';
   function show(force) {
-    if (drag) return;  // a plan is being dragged: redraw when it is dropped
+    if (drag || stepDrag) return;
     const page = pageNow();
     const fromHash = page === 'plans' ? hashText() : lastPlan;
     // Opens on: the plan in the address (#id), else the current plan, else the next one coming up, else the newest finished.
@@ -1185,6 +1198,108 @@
     if (j < 0 || j >= order.length) return;
     order.splice(j, 0, order.splice(i, 1)[0]);
     movePlan(grip.dataset.grip, order, true);
+  });
+
+  // ---------- Steps: drag to reorder todo steps within a plan ----------
+  let stepDrag = null;
+  let stepMoving = 0;
+  let stepQueue = Promise.resolve();
+  const stepOrderOf = (ol) => Array.from(ol.children).map((li) => li.dataset.entry);
+
+  function moveStep(entry, order, refocus) {
+    const planId = entry.split('/')[0];
+    const stepNum = parseInt(entry.split('/')[1]);
+    const i = order.indexOf(entry);
+    const before = i > 0 ? order[i - 1] : null;
+    const after = before ? parseInt(before.split('/')[1]) : 0;
+    const p = byId(planId);
+    if (p && p.steps) {
+      const byNum = {};
+      p.steps.forEach((s, idx) => { byNum[s.number || (idx + 1)] = s; });
+      const newSteps = order.map((e) => byNum[parseInt(e.split('/')[1])]).filter(Boolean);
+      if (newSteps.length === p.steps.length) {
+        p.steps = newSteps;
+        p.steps.forEach((s, idx) => { s.number = idx + 1; });
+      }
+    }
+    stepMoving++;
+    problem = '';
+    show(true);
+    if (refocus) {
+      const newNum = i + 1;
+      setTimeout(() => { const g = document.querySelector(`[data-step-grip="${CSS.escape(planId + '/' + newNum)}"]`); if (g) g.focus(); }, 0);
+    }
+    let failed = '';
+    stepQueue = stepQueue
+      .then(() => fetch('/api/plans/move-step', { method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project: SOURCE.project, plan: planId, step: stepNum, after: after }) }))
+      .then((r) => r.json().catch(() => ({})).then((b) => { if (!r.ok) throw new Error(b.error || "The new order couldn't be saved."); }))
+      .catch((e) => { failed = e.message === 'Failed to fetch' ? "Agentcrowsnest isn't running, so the new order wasn't saved." : e.message; })
+      .then(() => {
+        stepMoving--;
+        if (failed) problem = failed;
+        if (stepMoving) return;
+        data.updated = null;
+        const why = problem;
+        return refresh().then(() => { if (why) { problem = why; show(true); } });
+      });
+  }
+
+  function endStepDrag() {
+    if (!stepDrag) return;
+    const d = stepDrag;
+    stepDrag = null;
+    d.li.classList.remove('dragging');
+    d.li.style.transform = '';
+    document.body.classList.remove('dragging-step');
+    const order = stepOrderOf(d.ol);
+    if (order.join('\n') !== d.before.join('\n')) moveStep(d.entry, order, false);
+    else show(true);
+  }
+
+  const detailEl = document.getElementById('detail');
+  detailEl.addEventListener('pointerdown', (e) => {
+    const grip = e.target.closest('[data-step-grip]');
+    if (!grip || stepDrag || drag || e.button !== 0) return;
+    e.preventDefault();
+    const li = grip.closest('li');
+    const ol = li.parentNode;
+    const entry = li.dataset.entry;
+    try { grip.setPointerCapture(e.pointerId); } catch (err) {}
+    stepDrag = { li, ol, grip, pointer: e.pointerId, entry, before: stepOrderOf(ol), offset: e.clientY - li.getBoundingClientRect().top, dy: 0 };
+    li.classList.add('dragging');
+    document.body.classList.add('dragging-step');
+  });
+  document.addEventListener('pointermove', (e) => {
+    if (!stepDrag || e.pointerId !== stepDrag.pointer) return;
+    const y = e.clientY;
+    let next = null;
+    for (const li of Array.from(stepDrag.ol.children)) {
+      if (li === stepDrag.li) continue;
+      const r = li.getBoundingClientRect();
+      if (y < r.top + r.height / 2) { next = li; break; }
+    }
+    if (next !== stepDrag.li.nextSibling) stepDrag.ol.insertBefore(stepDrag.li, next);
+    const natural = stepDrag.li.getBoundingClientRect().top - stepDrag.dy;
+    const box = stepDrag.ol.getBoundingClientRect();
+    const top = Math.max(box.top - 8, Math.min(box.bottom - stepDrag.li.offsetHeight + 8, y - stepDrag.offset));
+    stepDrag.dy = top - natural;
+    stepDrag.li.style.transform = `translateY(${stepDrag.dy}px)`;
+  });
+  ['pointerup', 'pointercancel'].forEach((type) => document.addEventListener(type, (e) => { if (stepDrag && e.pointerId === stepDrag.pointer) endStepDrag(); }));
+  window.addEventListener('blur', endStepDrag);
+  detailEl.addEventListener('keydown', (e) => {
+    const grip = e.target.closest('[data-step-grip]');
+    if (!grip || stepDrag || drag || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+    e.preventDefault();
+    const ol = grip.closest('ol');
+    const order = stepOrderOf(ol);
+    const entry = grip.closest('li').dataset.entry;
+    const i = order.indexOf(entry), j = e.key === 'ArrowUp' ? i - 1 : i + 1;
+    if (j < 0 || j >= order.length) return;
+    order.splice(j, 0, order.splice(i, 1)[0]);
+    moveStep(entry, order, true);
   });
 
   window.addEventListener('hashchange', () => {

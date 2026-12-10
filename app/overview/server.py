@@ -596,6 +596,24 @@ def focus_session(sid):
     return 200, {"ok": True, "note": note}
 
 
+def move_step_order(body):
+    """{project, plan, step: N, after: M} moves a todo step within its plan (after=0 means first)."""
+    pid = str(body.get("project", ""))
+    path = next((p for p in load_projects() if project_id(p) == pid), None) if is_pid(pid) else None
+    plan_ref = body.get("plan")
+    step_num = body.get("step")
+    after = body.get("after")
+    if not path or not isinstance(plan_ref, str) or not isinstance(step_num, int) or not isinstance(after, int):
+        return 400, {"error": "bad request"}
+    try:
+        with plan_store.Store() as db:
+            project = db.project(path)
+            db.move_step(project, plan_ref, step_num, after)
+    except plan_store.PlanError as e:
+        return 409, {"error": str(e)}
+    return 200, {"ok": True}
+
+
 def move_plan(body):
     """The plan page's drag and drop: {project, plan, after: <plan id> | "first"} moves an upcoming plan (status
     future) in the plans database, the same as `plans.py set-plan PLAN --after X / --first`."""
@@ -832,6 +850,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.discuss(body)
         if path == "/api/plans/move":
             return self.send(*move_plan(body))
+        if path == "/api/plans/move-step":
+            return self.send(*move_step_order(body))
         if path == "/api/bugs/add":
             return self.send(*report_bug(body))
         if path == "/api/bugs/answer":
