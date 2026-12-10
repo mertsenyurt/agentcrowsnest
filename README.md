@@ -21,6 +21,7 @@ A workspace for you and your agents: [Claude Code](https://claude.com/claude-cod
   - [The overview](#the-overview)
   - [Remote dashboard](#remote-dashboard)
 - [Install](#install) · [Supported terminals](#supported-terminals) · [Update](#update) · [New computer](#new-computer) · [Remove](#remove)
+- [Agents on a server over SSH](#agents-on-a-server-over-ssh)
 - [Troubleshooting](#troubleshooting) · [Manual setup](#manual-setup-without-the-installer) · [License](#license)
 
 ## How to start
@@ -219,6 +220,34 @@ The overview on an iPad or a second computer. For keeping an eye on your agents 
 
 *Switching it on in Settings: scan the QR code on the other device and enter the PIN.*
 
+## Agents on a server over SSH
+
+Run agents on a home server or remote Linux machine and use the full overview — Terminal, Discuss, Start, plans, file drops — from your laptop's browser, over SSH.
+
+**Connect from your laptop:**
+
+```bash
+agentcrowsnest connect yourserver        # or user@yourserver
+```
+
+This picks a free local port (47810 or higher, so it doesn't clash with a local Agentcrowsnest on 47800), opens the tunnel, opens the browser and waits. Press **Ctrl-C** to close the tunnel.
+
+Or forward the port yourself and open it manually:
+
+```bash
+ssh -N -L 47810:127.0.0.1:47800 yourserver
+# then open http://localhost:47810/
+```
+
+**What works over SSH:**
+
+- **Terminal** selects the agent's tmux pane on the server; switch to the window yourself.
+- **Discuss** types what the next message is about into the tmux prompt.
+- **Start** starts a new agent in a new tmux window on the server.
+- **Plans**, bugs, decisions and file drops work the same as local.
+
+**On the server:** when an agent session starts over SSH, the session-start note shows the tunnel command. `agentcrowsnest open` on the server also prints it.
+
 ## Install
 
 You need macOS or Linux and at least one of Claude Code, Codex CLI or GitHub Copilot CLI, best run in a terminal (the Claude desktop app works [with limits](#supported-terminals); the Codex app isn't tested yet). The installer sets up each agent it finds; none of them is required on its own.
@@ -258,7 +287,7 @@ The agent's status, the plans and the `ai-exchange/` folder don't depend on whic
 | Terminal inside VS Code, Cursor and other VS Code forks (macOS) | the project's editor window (the button says **Editor**) | iTerm2 or Terminal.app | no |
 | Ghostty, Warp, WezTerm and other terminal apps (macOS) | brings the app forward; you pick the tab yourself | iTerm2 or Terminal.app | no |
 | Claude desktop app, Code tab (macOS) | brings the app forward, not always the right chat | iTerm2 or Terminal.app, not the app | no |
-| tmux (Linux) | selects the pane; you switch to the window yourself | not available: tells you the command to run | no |
+| tmux (Linux) | selects the pane; you switch to the window yourself | not available: tells you the command to run | yes |
 | Other terminals (Linux) | no button | not available: tells you the command to run | no |
 
 Where Discuss doesn't type into the prompt, it works as described under [Discuss](#discuss). Start uses iTerm2 or Terminal.app, whichever the project's agent last ran in; otherwise iTerm2 if it's in Applications, else Terminal.app.
@@ -320,7 +349,7 @@ This removes the links (`~/.local/bin/agentcrowsnest`, `~/.local/share/agentcrow
 
 If the page says "This browser couldn't run the page", please open a [GitHub issue](https://github.com/mertsenyurt/agentcrowsnest/issues) with that message.
 
-**Using the full overview (with its buttons) from another computer**, for example from the host of a virtual machine: the remote dashboard is view only. For the full overview, use an SSH tunnel with the same port on both sides, `ssh -N -L 47800:127.0.0.1:47800 you@that-computer`, then open http://localhost:47800 where you are. The Terminal button still acts on the computer the agents run on.
+**Using the full overview from another computer** (for example a virtual machine's host, or a home server over SSH): see [Agents on a server over SSH](#agents-on-a-server-over-ssh).
 
 ## Manual setup (without the installer)
 
