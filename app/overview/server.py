@@ -98,8 +98,19 @@ SESSIONS = STATE / "sessions"
 PROJECTS = STATE / "projects.json"
 IDLE_SECONDS = float(names.env("IDLE") or 15 * 60)
 UPLOAD_MAX = int(names.env("UPLOAD_MAX") or 500_000_000)  # bytes per dropped file
-ALLOWED_HOSTS = {f"localhost:{PORT}", f"127.0.0.1:{PORT}"}
-ALLOWED_ORIGINS = {f"http://{h}" for h in ALLOWED_HOSTS}
+def _local_host(host):
+    """Accept localhost / 127.0.0.1 / ::1 on any port (SSH tunnels may use a different local port)."""
+    if not host:
+        return False
+    name = host.rsplit(":", 1)[0].strip("[]").lower()
+    return name in ("localhost", "127.0.0.1", "::1")
+
+
+def _local_origin(origin):
+    """Accept http://localhost:*, http://127.0.0.1:*, http://[::1]:*."""
+    if not origin:
+        return False
+    return any(origin.startswith(p) for p in ("http://localhost:", "http://127.0.0.1:", "http://[::1]:"))
 
 SANDBOX = "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox"
 # The logo as browser and home-screen icons (brand/), on both servers and before the PIN: they show nothing private.
@@ -725,7 +736,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def host_ok(self):
-        if self.headers.get("Host") in ALLOWED_HOSTS:
+        if _local_host(self.headers.get("Host")):
             return True
         self.send(403, {"error": "wrong host"})
         return False
@@ -799,7 +810,7 @@ class Handler(BaseHTTPRequestHandler):
         # Only the overview page itself: its Origin, and a content type other sites can't send without a
         # CORS preflight (which the helper never answers).
         wanted = "application/octet-stream" if path == "/api/upload" else "application/json"
-        if self.headers.get("Origin") not in ALLOWED_ORIGINS or not ctype.startswith(wanted):
+        if not _local_origin(self.headers.get("Origin")) or not ctype.startswith(wanted):
             return self.send(403, {"error": "only the overview page may do this"})
         if path == "/api/upload":
             last_activity = time.time()

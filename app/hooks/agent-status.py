@@ -312,6 +312,21 @@ def discuss_note(project, agent, session, record):
             f"Discussing {what}")
 
 
+def ssh_tunnel_notice():
+    """SSH hint for the agent: how to open the overview from the laptop when running over SSH."""
+    if not (os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_TTY")):
+        return None
+    import socket
+    port = int(names.env("PORT") or 47800)
+    local_port = port + 10
+    hostname = socket.gethostname()
+    return (f"This session runs on a remote server over SSH. "
+            f"To open the Agentcrowsnest overview on the laptop: "
+            f"`ssh -N -L {local_port}:127.0.0.1:{port} {hostname}` then open http://localhost:{local_port}/ "
+            f"(or on the laptop: `agentcrowsnest connect {hostname}`). "
+            f"Mention this once to the user if they haven't set up the tunnel yet.")
+
+
 def update_notice():
     """One line for the agent when the last update check found a newer Agentcrowsnest, once per update."""
     import update_check
@@ -420,7 +435,7 @@ def main():
         except Exception:
             pass
         notices = []
-        for make in (lambda: plan_line(project), update_notice):
+        for make in (lambda: plan_line(project), update_notice, ssh_tunnel_notice):
             try:
                 notice = make()
                 if notice:

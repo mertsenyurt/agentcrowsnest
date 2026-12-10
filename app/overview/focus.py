@@ -170,7 +170,7 @@ def focus_tmux(t):
         ttys = [tty]
     if not ttys:
         raise FocusError("The tmux session isn't attached in any terminal.")
-    if not raise_by_tty(ttys[0]):
+    if sys.platform == "darwin" and not raise_by_tty(ttys[0]):
         raise FocusError("Selected the tmux pane, but couldn't find its terminal window.")
 
 
